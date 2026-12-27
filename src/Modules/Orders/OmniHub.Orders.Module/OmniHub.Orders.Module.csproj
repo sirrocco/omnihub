@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OmniHub.Orders.Contracts\OmniHub.Orders.Contracts.csproj" />
+    <ProjectReference Include="..\..\Catalog\OmniHub.Catalog.Contracts\OmniHub.Catalog.Contracts.csproj" />
     <ProjectReference Include="..\..\Inventory\OmniHub.Inventory.Contracts\OmniHub.Inventory.Contracts.csproj" />
     <ProjectReference Include="..\..\..\Platform\OmniHub.Platform.Data\OmniHub.Platform.Data.csproj" />
     <ProjectReference Include="..\..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
@@ -16,5 +17,9 @@
 
   <ItemGroup>
     <PackageReference Include="Dapper" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Migrations\*.sql" />
   </ItemGroup>
 </Project>

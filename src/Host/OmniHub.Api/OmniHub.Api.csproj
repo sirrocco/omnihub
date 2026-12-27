@@ -7,6 +7,7 @@
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Data\OmniHub.Platform.Data.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
+    <ProjectReference Include="..\..\Modules\Catalog\OmniHub.Catalog.Module\OmniHub.Catalog.Module.csproj" />
     <ProjectReference Include="..\..\Modules\ControlPlane\OmniHub.ControlPlane.Module\OmniHub.ControlPlane.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Inventory\OmniHub.Inventory.Module\OmniHub.Inventory.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Orders\OmniHub.Orders.Module\OmniHub.Orders.Module.csproj" />

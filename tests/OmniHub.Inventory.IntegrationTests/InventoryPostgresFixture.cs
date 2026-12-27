@@ -1,8 +1,11 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using OmniHub.Catalog.Module;
+using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Inventory.Module;
+using OmniHub.Orders.Module;
 using OmniHub.Platform.Data;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -43,6 +46,7 @@ public sealed class InventoryPostgresFixture : IAsyncLifetime
 
         _rootProvider = BuildServiceProvider(TimeProvider.System);
         var migrator = _rootProvider.GetRequiredService<IDatabaseMigrator>();
+        await migrator.MigrateConnectionAsync(ConnectionString, MigrationPlane.ControlPlane);
         await migrator.MigrateConnectionAsync(ConnectionString, MigrationPlane.DataPlane);
     }
 
@@ -59,7 +63,10 @@ public sealed class InventoryPostgresFixture : IAsyncLifetime
         var services = new ServiceCollection();
         services.AddSingleton(timeProvider);
         services.AddPlatformData(config);
+        services.AddControlPlaneModule();
+        services.AddCatalogModule();
         services.AddInventoryModule();
+        services.AddOrdersModule();
 
         return services.BuildServiceProvider();
     }

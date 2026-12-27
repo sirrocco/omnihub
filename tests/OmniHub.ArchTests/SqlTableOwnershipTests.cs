@@ -8,6 +8,12 @@ public sealed partial class SqlTableOwnershipTests
     private static readonly IReadOnlyDictionary<string, string[]> OwnedTablesByModule =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
+            ["Catalog"] =
+            [
+                "catalog_skus",
+                "catalog_bundle_components",
+                "catalog_channel_listings",
+            ],
             ["ControlPlane"] = ["control_plane."],
             ["Inventory"] =
             [
@@ -20,6 +26,7 @@ public sealed partial class SqlTableOwnershipTests
             [
                 "orders.",
                 "order_lines",
+                "order_resolved_lines",
             ],
         };
 

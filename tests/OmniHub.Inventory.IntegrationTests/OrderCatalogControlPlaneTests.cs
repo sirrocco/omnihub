@@ -1,0 +1,147 @@
+using Microsoft.Extensions.DependencyInjection;
+using OmniHub.Catalog.Contracts;
+using OmniHub.ControlPlane.Contracts;
+using OmniHub.Inventory.Contracts;
+using OmniHub.Orders.Contracts;
+using OmniHub.Platform.Abstractions;
+using Xunit;
+
+namespace OmniHub.Inventory.IntegrationTests;
+
+[Collection(InventoryPostgresSuite.Name)]
+public sealed class OrderCatalogControlPlaneTests(InventoryPostgresFixture fixture)
+{
+    [Fact]
+    public async Task ControlPlane_Creates_And_Resolves_Tenant_And_Rejects_Reserved_Slugs()
+    {
+        var (provider, _, _, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var directory = provider.GetRequiredService<ITenantDirectory>();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            directory.CreateTenantAsync(new CreateTenantCommand("app", "Reserved App")));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            directory.CreateTenantAsync(new CreateTenantCommand("webhooks", "Reserved Webhooks")));
+
+        var slug = $"acme-{Guid.NewGuid():N}"[..16];
+        var created = await directory.CreateTenantAsync(new CreateTenantCommand(slug, "Acme Commerce"));
+
+        Assert.False(created.TenantId.IsEmpty);
+        Assert.Equal(slug, created.Slug);
+        Assert.Equal("shared-1", created.CellId);
+
+        var found = await directory.FindBySlugAsync(slug);
+        Assert.NotNull(found);
+        Assert.Equal(created.TenantId, found.TenantId);
+    }
+
+    [Fact]
+    public async Task Order_Intake_Expands_Bundles_Reserves_Picks_And_Ships_EndToEnd()
+    {
+        var (provider, _, ledger, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var catalog = provider.GetRequiredService<ICatalogService>();
+        var orders = provider.GetRequiredService<IOrderIntake>();
+
+        var tenantId = TenantId.New();
+        var warehouseId = Guid.CreateVersion7();
+        var binId = Guid.CreateVersion7();
+
+        var skuA = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "MUG-RED", "Red Mug", "5900001"));
+        var skuB = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "COASTER", "Cork Coaster", "5900002"));
+        var bundle = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "GIFT-SET", "Mug + 2 Coasters", IsBundle: true));
+
+        await catalog.SetBundleComponentsAsync(tenantId, bundle.SkuId,
+        [
+            new BundleComponentInput(skuA.SkuId, 1),
+            new BundleComponentInput(skuB.SkuId, 2),
+        ]);
+
+        // Map channel offer with pack_multiplier = 2 (each marketplace unit = 2 gift sets = 2 mugs + 4 coasters)
+        await catalog.UpsertChannelListingAsync(new UpsertChannelListingCommand(
+            tenantId, "allegro", "OFFER-99", "ALG-GIFT-2PK", bundle.SkuId, PackMultiplier: 2, Price: 49.99m, Currency: "PLN"));
+
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, skuA.SkuId, 10, 4.00m, "PLN", "r-a"));
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, skuB.SkuId, 10, 1.00m, "PLN", "r-b"));
+
+        var cmd = new IngestOrderCommand(
+            tenantId, "allegro", "ALG-ORD-1001", warehouseId,
+            [new IngestOrderLine("ALG-GIFT-2PK", 1, 49.99m, "PLN")]);
+
+        var first = await orders.IngestAsync(cmd);
+        Assert.False(first.AlreadyIngested);
+        Assert.Equal("RESERVED", first.Status);
+
+        // Idempotent duplicate webhook/poller ingestion
+        var duplicate = await orders.IngestAsync(cmd);
+        Assert.True(duplicate.AlreadyIngested);
+        Assert.Equal(first.OrderId, duplicate.OrderId);
+
+        var balA = await ledger.GetBalanceAsync(tenantId, warehouseId, skuA.SkuId);
+        var balB = await ledger.GetBalanceAsync(tenantId, warehouseId, skuB.SkuId);
+        Assert.Equal(2, balA!.ReservedQty);
+        Assert.Equal(4, balB!.ReservedQty);
+
+        // Pick both leaf SKUs -> order becomes PACKED
+        var pickA = await orders.CommitPickLineAsync(new CommitOrderPickCommand(
+            tenantId, first.OrderId, binId, skuA.SkuId, 2, "pick-a"));
+        Assert.Equal("RESERVED", pickA.OrderStatus);
+
+        var pickB = await orders.CommitPickLineAsync(new CommitOrderPickCommand(
+            tenantId, first.OrderId, binId, skuB.SkuId, 4, "pick-b"));
+        Assert.Equal("PACKED", pickB.OrderStatus);
+
+        await orders.AttachShipmentAsync(tenantId, first.OrderId, "inpost", "INPOST-123456789");
+
+        var detail = await orders.GetOrderAsync(tenantId, first.OrderId);
+        Assert.NotNull(detail);
+        Assert.Equal("SHIPPED", detail.Status);
+        Assert.Equal("INPOST-123456789", detail.TrackingNumber);
+    }
+
+    [Fact]
+    public async Task Order_Intake_Never_Drops_Unmapped_Or_Backordered_Orders_And_Cancel_Releases_Stock()
+    {
+        var (provider, _, ledger, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var catalog = provider.GetRequiredService<ICatalogService>();
+        var orders = provider.GetRequiredService<IOrderIntake>();
+
+        var tenantId = TenantId.New();
+        var warehouseId = Guid.CreateVersion7();
+        var binId = Guid.CreateVersion7();
+
+        // 1. Unmapped SKU -> UNMAPPED (never dropped)
+        var unmapped = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-1", warehouseId,
+            [new IngestOrderLine("UNKNOWN-SKU", 1, 19.99m, "USD")]));
+        Assert.Equal("UNMAPPED", unmapped.Status);
+        Assert.Contains("UNKNOWN-SKU", unmapped.StatusReason, StringComparison.Ordinal);
+
+        // 2. Mapped SKU with insufficient stock -> BACKORDERED
+        var sku = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "CAP-BLK", "Black Cap"));
+        await catalog.UpsertChannelListingAsync(new UpsertChannelListingCommand(
+            tenantId, "shopify", "SHP-LIST-1", "SHP-CAP", sku.SkuId, 1, 25.00m, "USD"));
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, sku.SkuId, 2, 5.00m, "USD", "r-cap"));
+
+        var backordered = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-2", warehouseId,
+            [new IngestOrderLine("SHP-CAP", 5, 25.00m, "USD")]));
+        Assert.Equal("BACKORDERED", backordered.Status);
+
+        // 3. Valid order -> RESERVED, then CANCELLED releases stock back to available
+        var reserved = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-3", warehouseId,
+            [new IngestOrderLine("SHP-CAP", 2, 25.00m, "USD")]));
+        Assert.Equal("RESERVED", reserved.Status);
+        Assert.Equal(0, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.AvailableQty);
+
+        await orders.CancelAsync(tenantId, reserved.OrderId, "cancel-shp-3");
+
+        Assert.Equal(2, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.AvailableQty);
+        Assert.Equal("CANCELLED", (await orders.GetOrderAsync(tenantId, reserved.OrderId))!.Status);
+    }
+}

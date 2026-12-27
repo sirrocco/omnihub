@@ -1,0 +1,412 @@
+using Dapper;
+using OmniHub.Catalog.Contracts;
+using OmniHub.Inventory.Contracts;
+using OmniHub.Orders.Contracts;
+using OmniHub.Platform.Abstractions;
+using OmniHub.Platform.Data;
+
+namespace OmniHub.Orders.Module;
+
+internal sealed class OrderIntakeService(
+    ITenantDbRouter dbRouter,
+    ICatalogService catalogService,
+    IInventoryLedger inventoryLedger,
+    TimeProvider timeProvider) : IOrderIntake
+{
+    public async Task<IngestOrderResult> IngestAsync(IngestOrderCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (command.TenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(command));
+        }
+
+        if (string.IsNullOrWhiteSpace(command.ChannelId) || string.IsNullOrWhiteSpace(command.ExternalOrderId))
+        {
+            throw new ArgumentException("ChannelId and ExternalOrderId are required.", nameof(command));
+        }
+
+        if (command.Lines.Count == 0)
+        {
+            throw new ArgumentException("Order must contain at least one line.", nameof(command));
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var candidateOrderId = Guid.CreateVersion7();
+
+        // Idempotent intake keyed on (tenant_id, channel_id, external_order_id) — never create duplicates.
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        var insertedId = await tx.Connection.QuerySingleOrDefaultAsync<Guid?>(
+            new CommandDefinition(
+                """
+                INSERT INTO orders (
+                    order_id, tenant_id, channel_id, external_order_id, warehouse_id,
+                    status, created_at, updated_at
+                )
+                VALUES (
+                    @OrderId, @TenantId, @ChannelId, @ExternalOrderId, @WarehouseId,
+                    'NEW'::order_status, @Now, @Now
+                )
+                ON CONFLICT (tenant_id, channel_id, external_order_id) DO NOTHING
+                RETURNING order_id;
+                """,
+                new
+                {
+                    OrderId = candidateOrderId,
+                    TenantId = command.TenantId.Value,
+                    ChannelId = command.ChannelId.Trim(),
+                    ExternalOrderId = command.ExternalOrderId.Trim(),
+                    command.WarehouseId,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        if (insertedId is null)
+        {
+            var existing = await tx.Connection.QuerySingleAsync<ExistingOrderRow>(
+                new CommandDefinition(
+                    """
+                    SELECT order_id AS OrderId, status::text AS Status, status_reason AS StatusReason
+                    FROM orders
+                    WHERE tenant_id = @TenantId
+                      AND channel_id = @ChannelId
+                      AND external_order_id = @ExternalOrderId;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        ChannelId = command.ChannelId.Trim(),
+                        ExternalOrderId = command.ExternalOrderId.Trim(),
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new IngestOrderResult(existing.OrderId, existing.Status, AlreadyIngested: true, existing.StatusReason);
+        }
+
+        var orderId = insertedId.Value;
+
+        // Persist raw external lines before resolving so an order is never dropped even if SKUs are unmapped.
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO order_lines (line_id, tenant_id, order_id, external_sku, quantity, unit_price, currency)
+                SELECT l.line_id, @TenantId, @OrderId, l.external_sku, l.qty, l.unit_price, l.currency
+                FROM unnest(@LineIds::uuid[], @ExternalSkus::text[], @Quantities::bigint[], @UnitPrices::numeric[], @Currencies::char(3)[])
+                    AS l(line_id, external_sku, qty, unit_price, currency);
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    OrderId = orderId,
+                    LineIds = command.Lines.Select(_ => Guid.CreateVersion7()).ToArray(),
+                    ExternalSkus = command.Lines.Select(l => l.ExternalSku.Trim()).ToArray(),
+                    Quantities = command.Lines.Select(l => l.Quantity).ToArray(),
+                    UnitPrices = command.Lines.Select(l => l.UnitPrice).ToArray(),
+                    Currencies = command.Lines.Select(l => l.Currency.ToUpperInvariant()).ToArray(),
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+
+        // Resolve external SKUs -> leaf SKUs (pack multipliers + 1-level bundles) through Catalog.Contracts.
+        var resolution = await catalogService.ResolveChannelLinesAsync(
+            command.TenantId,
+            command.ChannelId.Trim(),
+            command.Lines.Select(l => new ExternalOrderLineInput(l.ExternalSku.Trim(), l.Quantity)).ToArray(),
+            ct).ConfigureAwait(false);
+
+        if (resolution.HasUnmapped)
+        {
+            var reason = $"Unmapped external SKUs: {string.Join(", ", resolution.UnmappedExternalSkus)}";
+            await UpdateOrderStatusAsync(command.TenantId, orderId, "UNMAPPED", reason, ct).ConfigureAwait(false);
+            return new IngestOrderResult(orderId, "UNMAPPED", AlreadyIngested: false, reason);
+        }
+
+        await PersistResolvedLinesAsync(command.TenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
+
+        var reserveResult = await inventoryLedger.ReserveAsync(
+            new ReserveInventoryCommand(
+                command.TenantId,
+                orderId,
+                command.WarehouseId,
+                IdempotencyKey: $"order-reserve:{orderId}",
+                Lines: resolution.LeafLines.Select(l => new ReserveLineItem(l.SkuId, l.Quantity)).ToArray()),
+            ct).ConfigureAwait(false);
+
+        if (!reserveResult.Succeeded)
+        {
+            await UpdateOrderStatusAsync(command.TenantId, orderId, "BACKORDERED", reserveResult.FailureReason, ct).ConfigureAwait(false);
+            return new IngestOrderResult(orderId, "BACKORDERED", AlreadyIngested: false, reserveResult.FailureReason);
+        }
+
+        await UpdateOrderStatusAsync(command.TenantId, orderId, "RESERVED", null, ct).ConfigureAwait(false);
+        return new IngestOrderResult(orderId, "RESERVED", AlreadyIngested: false);
+    }
+
+    public async Task<CommitOrderPickResult> CommitPickLineAsync(CommitOrderPickCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var order = await GetOrderAsync(command.TenantId, command.OrderId, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"Order {command.OrderId} was not found.");
+
+        var pickResult = await inventoryLedger.CommitPickAsync(
+            new CommitPickCommand(
+                command.TenantId,
+                command.OrderId,
+                order.WarehouseId,
+                command.BinId,
+                command.SkuId,
+                command.Quantity,
+                command.IdempotencyKey,
+                command.UseFefo),
+            ct).ConfigureAwait(false);
+
+        if (pickResult.AlreadyCommitted)
+        {
+            return new CommitOrderPickResult(AlreadyCommitted: true, order.Status);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                UPDATE order_resolved_lines
+                SET picked_qty = picked_qty + @Qty
+                WHERE tenant_id = @TenantId AND order_id = @OrderId AND sku_id = @SkuId;
+                """,
+                new { TenantId = command.TenantId.Value, command.OrderId, command.SkuId, Qty = command.Quantity },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var unpickedRemaining = await tx.Connection.QuerySingleAsync<int>(
+            new CommandDefinition(
+                """
+                SELECT COUNT(*)
+                FROM order_resolved_lines
+                WHERE tenant_id = @TenantId AND order_id = @OrderId AND picked_qty < quantity;
+                """,
+                new { TenantId = command.TenantId.Value, command.OrderId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var nextStatus = unpickedRemaining == 0 ? "PACKED" : order.Status;
+        if (unpickedRemaining == 0)
+        {
+            await tx.Connection.ExecuteAsync(
+                new CommandDefinition(
+                    """
+                    UPDATE orders
+                    SET status = 'PACKED'::order_status, updated_at = @Now
+                    WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                    """,
+                    new { TenantId = command.TenantId.Value, command.OrderId, Now = now },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new CommitOrderPickResult(AlreadyCommitted: false, nextStatus);
+    }
+
+    public async Task CancelAsync(TenantId tenantId, Guid orderId, string idempotencyKey, CancellationToken ct = default)
+    {
+        await inventoryLedger.ReleaseAsync(
+            new ReleaseReservationCommand(tenantId, orderId, idempotencyKey),
+            ct).ConfigureAwait(false);
+
+        await UpdateOrderStatusAsync(tenantId, orderId, "CANCELLED", "Cancelled", ct).ConfigureAwait(false);
+    }
+
+    public async Task AttachShipmentAsync(
+        TenantId tenantId,
+        Guid orderId,
+        string carrierCode,
+        string trackingNumber,
+        CancellationToken ct = default)
+    {
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                """
+                UPDATE orders
+                SET carrier_code = @CarrierCode,
+                    tracking_number = @TrackingNumber,
+                    status = 'SHIPPED'::order_status,
+                    updated_at = @Now
+                WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OrderId = orderId,
+                    CarrierCode = carrierCode.Trim(),
+                    TrackingNumber = trackingNumber.Trim(),
+                    Now = timeProvider.GetUtcNow(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+    }
+
+    public async Task<OrderDetailDto?> GetOrderAsync(TenantId tenantId, Guid orderId, CancellationToken ct = default)
+    {
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var order = await conn.QuerySingleOrDefaultAsync<OrderHeaderRow>(
+            new CommandDefinition(
+                """
+                SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                       warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
+                       carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt
+                FROM orders
+                WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                """,
+                new { TenantId = tenantId.Value, OrderId = orderId },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        if (order is null)
+        {
+            return null;
+        }
+
+        var lines = (await conn.QueryAsync<OrderResolvedLineDto>(
+            new CommandDefinition(
+                """
+                SELECT sku_id AS SkuId, quantity AS Quantity, picked_qty AS PickedQty
+                FROM order_resolved_lines
+                WHERE tenant_id = @TenantId AND order_id = @OrderId
+                ORDER BY sku_id ASC;
+                """,
+                new { TenantId = tenantId.Value, OrderId = orderId },
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        return new OrderDetailDto(
+            order.OrderId,
+            order.ChannelId,
+            order.ExternalOrderId,
+            order.WarehouseId,
+            order.Status,
+            order.StatusReason,
+            order.CarrierCode,
+            order.TrackingNumber,
+            new DateTimeOffset(DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc)),
+            lines);
+    }
+
+    public async Task<IReadOnlyList<OrderSummaryDto>> ListOrdersAsync(
+        TenantId tenantId,
+        string? statusFilter = null,
+        CancellationToken ct = default)
+    {
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var rows = await conn.QueryAsync<OrderSummaryRow>(
+            new CommandDefinition(
+                """
+                SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                       warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
+                       tracking_number AS TrackingNumber, created_at AS CreatedAt
+                FROM orders
+                WHERE tenant_id = @TenantId
+                  AND (@StatusFilter IS NULL OR status::text = @StatusFilter)
+                ORDER BY created_at DESC
+                LIMIT 200;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    StatusFilter = string.IsNullOrWhiteSpace(statusFilter) ? null : statusFilter.Trim().ToUpperInvariant(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return rows.Select(r => new OrderSummaryDto(
+            r.OrderId,
+            r.ChannelId,
+            r.ExternalOrderId,
+            r.WarehouseId,
+            r.Status,
+            r.StatusReason,
+            r.TrackingNumber,
+            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)))).ToArray();
+    }
+
+    private async Task PersistResolvedLinesAsync(
+        TenantId tenantId,
+        Guid orderId,
+        IReadOnlyList<ResolvedLeafLine> leafLines,
+        CancellationToken ct)
+    {
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO order_resolved_lines (tenant_id, order_id, sku_id, quantity, picked_qty)
+                SELECT @TenantId, @OrderId, l.sku_id, l.qty, 0
+                FROM unnest(@SkuIds::uuid[], @Quantities::bigint[]) AS l(sku_id, qty)
+                ON CONFLICT (tenant_id, order_id, sku_id) DO NOTHING;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OrderId = orderId,
+                    SkuIds = leafLines.Select(l => l.SkuId).ToArray(),
+                    Quantities = leafLines.Select(l => l.Quantity).ToArray(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+    }
+
+    private async Task UpdateOrderStatusAsync(
+        TenantId tenantId,
+        Guid orderId,
+        string status,
+        string? reason,
+        CancellationToken ct)
+    {
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        await conn.ExecuteAsync(
+            new CommandDefinition(
+                """
+                UPDATE orders
+                SET status = @Status::order_status,
+                    status_reason = @Reason,
+                    updated_at = @Now
+                WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OrderId = orderId,
+                    Status = status,
+                    Reason = reason,
+                    Now = timeProvider.GetUtcNow(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+    }
+
+    private sealed record ExistingOrderRow(Guid OrderId, string Status, string? StatusReason);
+
+    private sealed record OrderHeaderRow(
+        Guid OrderId,
+        string ChannelId,
+        string ExternalOrderId,
+        Guid WarehouseId,
+        string Status,
+        string? StatusReason,
+        string? CarrierCode,
+        string? TrackingNumber,
+        DateTime CreatedAt);
+
+    private sealed record OrderSummaryRow(
+        Guid OrderId,
+        string ChannelId,
+        string ExternalOrderId,
+        Guid WarehouseId,
+        string Status,
+        string? StatusReason,
+        string? TrackingNumber,
+        DateTime CreatedAt);
+}
