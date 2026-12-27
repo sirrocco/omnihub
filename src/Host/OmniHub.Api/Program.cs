@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
@@ -20,6 +21,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, HttpTenantContext>();
 builder.Services.AddSingleton(new ActivitySource("OmniHub.Api"));
+builder.Services.AddProblemDetails();
 builder.Services.AddSignalR();
 builder.Services.AddOpenApi();
 
@@ -60,6 +62,57 @@ builder.Services
 
 var app = builder.Build();
 
+// Secure by Design: never leak stack traces, SQL constraints, or internal details to HTTP callers.
+app.UseExceptionHandler(exceptionApp =>
+{
+    exceptionApp.Run(async context =>
+    {
+        var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+        var (statusCode, title) = exception switch
+        {
+            UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "Access denied."),
+            ArgumentException => (StatusCodes.Status400BadRequest, "Invalid request parameters."),
+            InvalidOperationException => (StatusCodes.Status409Conflict, "Operation could not be completed."),
+            _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
+        };
+
+        context.Response.StatusCode = statusCode;
+        await Results.Problem(title: title, statusCode: statusCode).ExecuteAsync(context);
+    });
+});
+
+// Baseline HTTP security headers (OWASP ASVS).
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    await next();
+});
+
+// Fail-closed tenant context enforcement on all data-plane API routes (zero BOLA/IDOR fallback).
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value ?? string.Empty;
+    var isDataPlaneApi = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+                         && !path.StartsWith("/api/tenants", StringComparison.OrdinalIgnoreCase);
+
+    if (isDataPlaneApi)
+    {
+        var tenantContext = context.RequestServices.GetRequiredService<ITenantContext>();
+        if (tenantContext.TenantId.IsEmpty)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await Results.Problem(
+                title: "Authenticated tenant context is required.",
+                statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            return;
+        }
+    }
+
+    await next();
+});
+
 if (app.Configuration.GetValue("Database:AutoMigrate", false))
 {
     var migrator = app.Services.GetRequiredService<IDatabaseMigrator>();
@@ -67,14 +120,19 @@ if (app.Configuration.GetValue("Database:AutoMigrate", false))
     await migrator.MigrateCellAsync("shared-1");
 }
 
-app.MapOpenApi();
-app.MapScalarApiReference(options =>
+// Keep OpenAPI/Scalar disabled in Production unless explicitly opted in.
+var enableApiDocs = app.Environment.IsDevelopment() || app.Configuration.GetValue("ApiDocs:Enabled", false);
+if (enableApiDocs)
 {
-    options.Title = "OmniHub API";
-    options.Theme = ScalarTheme.DeepSpace;
-});
+    app.MapOpenApi();
+    app.MapScalarApiReference(options =>
+    {
+        options.Title = "OmniHub API";
+        options.Theme = ScalarTheme.DeepSpace;
+    });
+    app.MapGet("/", () => Results.Redirect("/scalar/v1")).ExcludeFromDescription();
+}
 
-app.MapGet("/", () => Results.Redirect("/scalar/v1")).ExcludeFromDescription();
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "OmniHub.Api" })).WithTags("System");
 
 app.MapControlPlaneEndpoints();
@@ -101,9 +159,18 @@ internal sealed class HttpTenantContext(IHttpContextAccessor accessor) : ITenant
     public string? TenantSlug => accessor.HttpContext?.Request.Headers["X-Tenant-Slug"].FirstOrDefault();
 }
 
-internal sealed class OperationsHub : Hub
+internal sealed class OperationsHub(ITenantContext tenantContext) : Hub
 {
-    public Task JoinTenantGroup(string tenantId) => Groups.AddToGroupAsync(Context.ConnectionId, $"tenant:{tenantId}");
+    // Secure by Design: bind SignalR group strictly from server-resolved TenantContext—never from a client parameter.
+    public Task JoinTenantGroup()
+    {
+        if (tenantContext.TenantId.IsEmpty)
+        {
+            throw new HubException("Authenticated tenant context is required.");
+        }
+
+        return Groups.AddToGroupAsync(Context.ConnectionId, $"tenant:{tenantContext.TenantId}");
+    }
 }
 
 public partial class Program;

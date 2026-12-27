@@ -17,9 +17,14 @@ internal sealed class InvoicingService(
             throw new ArgumentException("TenantId cannot be empty.", nameof(command));
         }
 
-        if (string.IsNullOrWhiteSpace(command.Series) || string.IsNullOrWhiteSpace(command.IdempotencyKey))
+        if (string.IsNullOrWhiteSpace(command.Series) || command.Series.Trim().Length > 16 || string.IsNullOrWhiteSpace(command.IdempotencyKey))
         {
-            throw new ArgumentException("Series and IdempotencyKey are required.", nameof(command));
+            throw new ArgumentException("Series (1-16 chars) and IdempotencyKey are required.", nameof(command));
+        }
+
+        if (string.IsNullOrWhiteSpace(command.Currency) || command.Currency.Trim().Length != 3)
+        {
+            throw new ArgumentException("Currency must be a 3-letter ISO code.", nameof(command));
         }
 
         if (command.NetTotal < 0 || command.VatRate < 0 || command.VatRate > 1)

@@ -32,7 +32,11 @@ Organize the Angular app by bounded-context feature modules:
 - **Automations:** Visual `IF / THEN` rule builder, toggle controls, and per-order execution traces.
 - **Settings (Control Plane):** Users, RBAC roles (Admin, Manager, Picker, Packer, Accountant), PrintDaemon pairing, API tokens, and billing.
 
-Use **SignalR** (routed through `OmniHub.EdgeProxy` per tenant) for real-time order, packing, and label-reconciliation updates.
+Use **SignalR** (routed through `OmniHub.EdgeProxy` per tenant) for real-time order, packing, and label-reconciliation updates. SignalR hubs must bind tenant groups exclusively from server-resolved `ITenantContext`—never from a client-supplied `tenantId` argument.
+
+### 4. Baseline HTTP Security Hardening (*Secure by Design*)
+- Enforce fail-closed `401 Unauthorized` on any data-plane API request missing an authenticated `TenantId`.
+- Serve sanitized `ProblemDetails` errors (never stack traces or SQL internals), apply baseline security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`), and gate OpenAPI/Scalar docs off in Production unless explicitly enabled.
 
 ## Theoretical Grounding
 - **APOSD — Pull Complexity Downward (Ch. 8) & Information Hiding (Ch. 5):** Token refresh, cell routing, and tenant resolution stay inside `OmniHub.EdgeProxy`, keeping the Angular client thin and free of auth/infrastructure leakage.

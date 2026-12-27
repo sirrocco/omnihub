@@ -23,7 +23,7 @@ public static class SandboxConnectorRegistration
         var readBuilder = services.AddHttpClient(ReadClientName, (sp, client) =>
         {
             var opts = sp.GetRequiredService<IOptions<SandboxOptions>>().Value;
-            client.BaseAddress = new Uri(opts.BaseUrl);
+            client.BaseAddress = OutboundUrlValidator.ValidateAndParse(opts.BaseUrl, opts.AllowLocalEndpoints);
         });
 
         if (primaryHandlerFactory is not null)
@@ -42,7 +42,7 @@ public static class SandboxConnectorRegistration
         var sideEffectBuilder = services.AddHttpClient(SideEffectClientName, (sp, client) =>
         {
             var opts = sp.GetRequiredService<IOptions<SandboxOptions>>().Value;
-            client.BaseAddress = new Uri(opts.BaseUrl);
+            client.BaseAddress = OutboundUrlValidator.ValidateAndParse(opts.BaseUrl, opts.AllowLocalEndpoints);
         });
 
         if (primaryHandlerFactory is not null)

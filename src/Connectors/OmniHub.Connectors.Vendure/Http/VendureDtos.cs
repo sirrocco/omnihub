@@ -7,6 +7,7 @@ internal sealed class VendureOptions
     public const string SectionName = "Connectors:Vendure";
 
     public string AdminApiUrl { get; set; } = "http://localhost:3000/admin-api";
+    public bool AllowLocalEndpoints { get; set; } = true;
     public string AdminUsername { get; set; } = string.Empty;
     public string AdminPassword { get; set; } = string.Empty;
     public string WebhookSecret { get; set; } = "vendure-webhook-secret";

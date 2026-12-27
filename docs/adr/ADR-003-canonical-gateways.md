@@ -29,6 +29,7 @@ public abstract record LabelCreationOutcome
 - **Split Polly v8 Resilience Pipelines:** Use retries + jittered backoff + circuit breakers on safe/idempotent `"{Vendor}:Read"` clients, but **disable automatic retries** on non-idempotent `"{Vendor}:SideEffect"` clients (like billable label creation unless native server-side idempotency is guaranteed).
 - **Reconciliation on `UncertainTimeout`:** Shift timed-out label creations into a reconciliation job (`ReconcileLabelAsync`) querying the carrier by `idempotencyKey` before ever attempting a fresh booking.
 - **Dual-Path Order Ingestion:** Treat webhooks as low-latency hints only; pair every marketplace connector with an idempotent cursor-based reconciliation poller running every 1–5 minutes keyed on `(tenant_id, channel_id, external_order_id)`.
+- **Connector & Webhook Security (*Secure by Design* / OWASP API7):** Verify every inbound webhook signature with `CryptographicOperations.FixedTimeEquals`, validate all outbound connector URLs through `OutboundUrlValidator` (blocking cloud-metadata/link-local IPs unconditionally and blocking plaintext HTTP / loopback / private ranges in production), and never log OAuth/API credentials.
 
 ## Theoretical Grounding
 - **APOSD — Information Hiding (Ch. 5) & Pull Complexity Downward (Ch. 8):** Protocol dialects, SOAP/REST wrappers, pagination, and OAuth token refresh loops stay encapsulated inside each connector.

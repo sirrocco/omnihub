@@ -7,6 +7,7 @@ internal sealed class SandboxOptions
     public const string SectionName = "Connectors:Sandbox";
 
     public string BaseUrl { get; set; } = "https://sandbox.omnihub.local";
+    public bool AllowLocalEndpoints { get; set; } = true;
     public string WebhookSecret { get; set; } = "sandbox-webhook-secret";
     public int RateLimitPermitLimit { get; set; } = 20;
     public int RateLimitTokensPerPeriod { get; set; } = 20;

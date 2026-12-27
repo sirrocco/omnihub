@@ -23,7 +23,7 @@ public static class VendureConnectorRegistration
         var clientBuilder = services.AddHttpClient(ReadClientName, (sp, client) =>
         {
             var opts = sp.GetRequiredService<IOptions<VendureOptions>>().Value;
-            client.BaseAddress = new Uri(opts.AdminApiUrl);
+            client.BaseAddress = OutboundUrlValidator.ValidateAndParse(opts.AdminApiUrl, opts.AllowLocalEndpoints);
         })
         .AddHttpMessageHandler<VendureAuthHandler>();
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Dapper;
 using OmniHub.Automation.Contracts;
 using OmniHub.Platform.Abstractions;
@@ -5,11 +6,14 @@ using OmniHub.Platform.Data;
 
 namespace OmniHub.Automation.Module;
 
-internal sealed class AutomationEngine(
+internal sealed partial class AutomationEngine(
     ITenantDbRouter dbRouter,
     TimeProvider timeProvider) : IAutomationEngine
 {
     public const int MaxHopCount = 5;
+
+    [GeneratedRegex("^#[0-9a-fA-F]{6}$")]
+    private static partial Regex HexColorPattern();
 
     public async Task<CustomOrderStatusDto> UpsertCustomStatusAsync(
         UpsertCustomStatusCommand command,
@@ -19,6 +23,17 @@ internal sealed class AutomationEngine(
         if (command.TenantId.IsEmpty)
         {
             throw new ArgumentException("TenantId cannot be empty.", nameof(command));
+        }
+
+        if (string.IsNullOrWhiteSpace(command.StatusCode) || string.IsNullOrWhiteSpace(command.DisplayName))
+        {
+            throw new ArgumentException("StatusCode and DisplayName are required.", nameof(command));
+        }
+
+        var colorHex = (command.ColorHex ?? string.Empty).Trim();
+        if (!HexColorPattern().IsMatch(colorHex))
+        {
+            throw new ArgumentException("ColorHex must be a valid 6-digit hex color (e.g. #2563eb).", nameof(command));
         }
 
         await using var conn = await dbRouter.OpenConnectionAsync(command.TenantId, ct).ConfigureAwait(false);
@@ -41,7 +56,7 @@ internal sealed class AutomationEngine(
                     TenantId = command.TenantId.Value,
                     StatusCode = command.StatusCode.Trim().ToUpperInvariant(),
                     DisplayName = command.DisplayName.Trim(),
-                    ColorHex = command.ColorHex.Trim(),
+                    ColorHex = colorHex,
                     command.SortOrder,
                     Now = timeProvider.GetUtcNow(),
                 },

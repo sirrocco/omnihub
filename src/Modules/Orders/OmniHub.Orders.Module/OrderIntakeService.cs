@@ -13,6 +13,14 @@ internal sealed class OrderIntakeService(
     IInventoryLedger inventoryLedger,
     TimeProvider timeProvider) : IOrderIntake
 {
+    private const int MaxOrderLinesPerRequest = 500;
+    private const int MaxBulkOrderIds = 200;
+
+    private static readonly HashSet<string> AllowedOrderStatuses = new(StringComparer.Ordinal)
+    {
+        "NEW", "UNMAPPED", "BACKORDERED", "RESERVED", "PACKED", "SHIPPED", "CANCELLED",
+    };
+
     public async Task<IngestOrderResult> IngestAsync(IngestOrderCommand command, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -26,9 +34,18 @@ internal sealed class OrderIntakeService(
             throw new ArgumentException("ChannelId and ExternalOrderId are required.", nameof(command));
         }
 
-        if (command.Lines.Count == 0)
+        if (command.Lines.Count is 0 or > MaxOrderLinesPerRequest)
         {
-            throw new ArgumentException("Order must contain at least one line.", nameof(command));
+            throw new ArgumentOutOfRangeException(nameof(command), $"Order must contain between 1 and {MaxOrderLinesPerRequest} lines.");
+        }
+
+        foreach (var line in command.Lines)
+        {
+            if (string.IsNullOrWhiteSpace(line.ExternalSku) || line.Quantity <= 0 || line.UnitPrice < 0 ||
+                string.IsNullOrWhiteSpace(line.Currency) || line.Currency.Trim().Length != 3)
+            {
+                throw new ArgumentException("Order line contains invalid SKU, quantity, unit price, or 3-letter currency.", nameof(command));
+            }
         }
 
         var now = timeProvider.GetUtcNow();
@@ -303,6 +320,16 @@ internal sealed class OrderIntakeService(
         string? statusFilter = null,
         CancellationToken ct = default)
     {
+        string? normalizedFilter = null;
+        if (!string.IsNullOrWhiteSpace(statusFilter))
+        {
+            normalizedFilter = statusFilter.Trim().ToUpperInvariant();
+            if (!AllowedOrderStatuses.Contains(normalizedFilter))
+            {
+                throw new ArgumentException($"Unsupported order status filter '{statusFilter}'.", nameof(statusFilter));
+            }
+        }
+
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
         var rows = await conn.QueryAsync<OrderSummaryRow>(
             new CommandDefinition(
@@ -319,7 +346,7 @@ internal sealed class OrderIntakeService(
                 new
                 {
                     TenantId = tenantId.Value,
-                    StatusFilter = string.IsNullOrWhiteSpace(statusFilter) ? null : statusFilter.Trim().ToUpperInvariant(),
+                    StatusFilter = normalizedFilter,
                 },
                 cancellationToken: ct)).ConfigureAwait(false);
 
@@ -349,6 +376,11 @@ internal sealed class OrderIntakeService(
         if (distinctIds.Length == 0)
         {
             return new BatchPickListDto([], []);
+        }
+
+        if (distinctIds.Length > MaxBulkOrderIds)
+        {
+            throw new ArgumentOutOfRangeException(nameof(orderIds), $"At most {MaxBulkOrderIds} orders may be batched at once.");
         }
 
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
@@ -386,10 +418,21 @@ internal sealed class OrderIntakeService(
         }
 
         ArgumentNullException.ThrowIfNull(orderIds);
+        var normalizedStatus = (targetStatus ?? string.Empty).Trim().ToUpperInvariant();
+        if (!AllowedOrderStatuses.Contains(normalizedStatus))
+        {
+            throw new ArgumentException($"Unsupported target order status '{targetStatus}'.", nameof(targetStatus));
+        }
+
         var distinctIds = orderIds.Distinct().ToArray();
         if (distinctIds.Length == 0)
         {
             return 0;
+        }
+
+        if (distinctIds.Length > MaxBulkOrderIds)
+        {
+            throw new ArgumentOutOfRangeException(nameof(orderIds), $"At most {MaxBulkOrderIds} orders may be updated at once.");
         }
 
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
@@ -406,7 +449,7 @@ internal sealed class OrderIntakeService(
                 {
                     TenantId = tenantId.Value,
                     OrderIds = distinctIds,
-                    Status = targetStatus.Trim().ToUpperInvariant(),
+                    Status = normalizedStatus,
                     Now = timeProvider.GetUtcNow(),
                 },
                 cancellationToken: ct)).ConfigureAwait(false);

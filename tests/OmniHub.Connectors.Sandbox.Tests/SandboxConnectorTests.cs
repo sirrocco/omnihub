@@ -173,6 +173,34 @@ public sealed class SandboxConnectorTests
         Assert.Contains("\"quantity\":90", body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void OutboundUrlValidator_Blocks_Ssrf_Metadata_Private_And_NonHttp_Schemes()
+    {
+        // Cloud metadata 169.254.169.254 is ALWAYS blocked (even in local dev mode)
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("http://169.254.169.254/latest/meta-data/", allowLoopbackAndPrivate: true));
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("https://169.254.169.254/computeMetadata/v1/", allowLoopbackAndPrivate: true));
+
+        // Non-HTTP schemes are always blocked
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("file:///etc/passwd", allowLoopbackAndPrivate: true));
+
+        // Plaintext HTTP, loopback, and RFC-1918 private ranges are blocked in production mode
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("http://api.example.com", allowLoopbackAndPrivate: false));
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("https://127.0.0.1/admin", allowLoopbackAndPrivate: false));
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("https://10.0.0.5/internal", allowLoopbackAndPrivate: false));
+        Assert.Throws<ArgumentException>(() =>
+            OutboundUrlValidator.ValidateAndParse("https://localhost:3000/admin-api", allowLoopbackAndPrivate: false));
+
+        // Valid public HTTPS endpoint succeeds
+        var valid = OutboundUrlValidator.ValidateAndParse("https://api.allegro.pl/orders", allowLoopbackAndPrivate: false);
+        Assert.Equal("api.allegro.pl", valid.Host);
+    }
+
     private static ServiceProvider BuildProvider(
         Func<HttpRequestMessage, HttpResponseMessage> responder,
         int rateLimitPermitLimit = 50)
