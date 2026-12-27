@@ -1,6 +1,6 @@
 # OmniHub — Architecture & Engineering Invariants
 
-OmniHub is a greenfield multi-channel e-commerce OMS/PIM/WMS platform (BaseLinker-class) built on the **latest .NET (.NET 10/11+) + latest C# + PostgreSQL 16+**, grounded in *Designing Data-Intensive Applications (DDIA)* and *A Philosophy of Software Design (APOSD)*.
+OmniHub is a greenfield multi-channel e-commerce OMS/PIM/WMS platform (BaseLinker-class) built on the **latest .NET (.NET 10/11+) + latest C# + PostgreSQL 16+**, grounded in *Designing Data-Intensive Applications (DDIA)*, *A Philosophy of Software Design (APOSD)*, and *Secure by Design* (with STRIDE threat modeling).
 
 ## Reference ADRs
 Read the relevant ADR before making structural changes:
@@ -24,6 +24,15 @@ Read the relevant ADR before making structural changes:
 - Modules may reference sibling `*.Contracts`, never sibling `*.Module` projects and never `OmniHub.Connectors.*`.
 - Prefer application code + explicit transactions + set-based SQL CTEs over PL/pgSQL stored procedures (reserve PL/pgSQL only as an escape hatch for proven flash-sale lock bottlenecks).
 
+## Security-First Invariants (*Secure by Design* & STRIDE)
+Security is a first-class design requirement on **every** change—never a post-hoc checklist:
+1. **Fail-Closed & Defense in Depth (Zero BOLA/IDOR):** Missing `TenantId`, unverified HMAC signatures, or missing tenant membership must deny immediately (`401`/`403`)—never fall back to a default tenant. Validate membership at `OmniHub.EdgeProxy` *and* scope every data-plane SQL query by `WHERE tenant_id = @TenantId`.
+2. **Domain Primitives at Trust Boundaries:** Parse and validate untrusted inputs at the boundary into strict domain types (`TenantId`, validated `Slug`, 3-letter `Currency`, bounded quantities); never trust raw external IDs or paths.
+3. **Parameterized SQL Only:** Never interpolate untrusted values into Dapper SQL strings or dynamic `ORDER BY` clauses (use strict allowlists for sort/enum tokens).
+4. **Zero Secret / Token Leakage:** Never log, trace in OpenTelemetry, return in HTTP errors, or store in `outbox_events` / `RawDiagnosticPayload` any OAuth tokens, API keys, passwords, cookies, or webhook secrets. Browser auth must stay in `HttpOnly`, `Secure`, `SameSite=Lax` BFF cookies—never `localStorage`.
+5. **Connector & Webhook Hardening (SSRF & DoS):** Verify every inbound webhook with `CryptographicOperations.FixedTimeEquals`, enforce outbound host allowlists (blocking loopback/private/cloud-metadata IPs in production) to prevent SSRF, and apply per-tenant rate limits.
+6. **Sanitized Errors & Audit Trails:** Return safe, non-leaky error messages to callers (never stack traces or raw SQL/vendor internals) and keep immutable audit trails for security-relevant mutations.
+
 ## Cell-Readiness Rules (Zero-Cost Future Hardware Isolation)
 1. **Every business table** (including child tables) must have a direct `tenant_id UUID NOT NULL` column.
 2. **Entity IDs** must use `Guid.CreateVersion7()` (UUIDv7). Never use global `SERIAL`/`IDENTITY` for domain IDs; scope human-facing invoice/order numbers per tenant.
@@ -38,6 +47,7 @@ Invoke or apply the repo skills in `.agents/skills/` when appropriate:
 - `/new-connector {Vendor} {marketplace|courier|both}` — Scaffold an isolated connector with split Polly v8 pipelines.
 - `/software-design` — Apply *A Philosophy of Software Design* ("Design It Twice" & complexity/red-flag audits).
 - `/data-intensive-design` — Apply *Designing Data-Intensive Applications* (concurrency, lock hierarchy, schema evolution & partial-failure audits).
+- `/security-by-design` — Apply *Secure by Design*, STRIDE threat modeling, and OWASP API/ASVS security audits.
 
 ## Definition of Done
 Before finishing any code change, run `dotnet build` and `dotnet test` (including `OmniHub.ArchTests`).
