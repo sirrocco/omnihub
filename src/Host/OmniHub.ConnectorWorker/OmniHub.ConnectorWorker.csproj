@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <RootNamespace>OmniHub.ConnectorWorker</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
+    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sandbox\OmniHub.Connectors.Sandbox.csproj" />
+    <ProjectReference Include="..\..\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+</Project>

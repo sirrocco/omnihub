@@ -2,6 +2,7 @@ using System.Reflection;
 using NetArchTest.Rules;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Catalog.Module;
+using OmniHub.Connectors.Sandbox;
 using OmniHub.ControlPlane.Contracts;
 using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Contracts;
@@ -31,7 +32,10 @@ public sealed class ModularMonolithBoundaryTests
         typeof(OrdersModule).Assembly,
     ];
 
-    private static readonly Assembly[] ConnectorAssemblies = [];
+    private static readonly Assembly[] ConnectorAssemblies =
+    [
+        typeof(SandboxConnectorRegistration).Assembly,
+    ];
 
     private static Assembly[] AllContracts => [ControlPlaneContractsAssembly, .. DataPlaneContracts];
     private static Assembly[] AllModules => [ControlPlaneModuleAssembly, .. DataPlaneModules];

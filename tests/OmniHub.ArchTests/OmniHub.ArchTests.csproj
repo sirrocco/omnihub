@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Sandbox\OmniHub.Connectors.Sandbox.csproj" />
     <ProjectReference Include="..\..\src\Modules\Catalog\OmniHub.Catalog.Contracts\OmniHub.Catalog.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Modules\Catalog\OmniHub.Catalog.Module\OmniHub.Catalog.Module.csproj" />
     <ProjectReference Include="..\..\src\Modules\ControlPlane\OmniHub.ControlPlane.Contracts\OmniHub.ControlPlane.Contracts.csproj" />
