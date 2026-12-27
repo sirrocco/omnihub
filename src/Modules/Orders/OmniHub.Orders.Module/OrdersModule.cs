@@ -40,6 +40,16 @@ public static class OrdersModule
             return TypedResults.Ok(result);
         });
 
+        group.MapPost("/{orderId:guid}/retry-allocation", async (
+            Guid orderId,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            var result = await orders.RetryAllocationAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false);
+            return result is null ? Results.NotFound() : TypedResults.Ok(result);
+        });
+
         group.MapPost("/{orderId:guid}/pick", async (
             Guid orderId,
             PickLineRequest req,

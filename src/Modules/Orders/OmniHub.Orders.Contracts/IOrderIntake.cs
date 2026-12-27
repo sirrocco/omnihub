@@ -52,9 +52,16 @@ public sealed record BatchPickItemDto(Guid SkuId, long TotalRemainingQty, int Or
 
 public sealed record BatchPickListDto(IReadOnlyList<Guid> OrderIds, IReadOnlyList<BatchPickItemDto> Items);
 
+public sealed record RetryAllocationResult(
+    Guid OrderId,
+    string Status,
+    bool AlreadyAllocated,
+    string? StatusReason = null);
+
 public interface IOrderIntake
 {
     Task<IngestOrderResult> IngestAsync(IngestOrderCommand command, CancellationToken ct = default);
+    Task<RetryAllocationResult?> RetryAllocationAsync(TenantId tenantId, Guid orderId, CancellationToken ct = default);
     Task<CommitOrderPickResult> CommitPickLineAsync(CommitOrderPickCommand command, CancellationToken ct = default);
     Task CancelAsync(TenantId tenantId, Guid orderId, string idempotencyKey, CancellationToken ct = default);
     Task AttachShipmentAsync(TenantId tenantId, Guid orderId, string carrierCode, string trackingNumber, CancellationToken ct = default);

@@ -143,5 +143,29 @@ public sealed class OrderCatalogControlPlaneTests(InventoryPostgresFixture fixtu
 
         Assert.Equal(2, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.AvailableQty);
         Assert.Equal("CANCELLED", (await orders.GetOrderAsync(tenantId, reserved.OrderId))!.Status);
+
+        // 4. Map the previously UNMAPPED SKU, receive stock, and retry allocation -> UNMAPPED becomes RESERVED
+        var mappedSku = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "MUG-NEW", "New Mug"));
+        await catalog.UpsertChannelListingAsync(new UpsertChannelListingCommand(
+            tenantId, "shopify", "SHP-LIST-NEW", "UNKNOWN-SKU", mappedSku.SkuId, 1, 19.99m, "USD"));
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, mappedSku.SkuId, 4, 3.00m, "USD", "r-new"));
+
+        var retriedUnmapped = await orders.RetryAllocationAsync(tenantId, unmapped.OrderId);
+        Assert.NotNull(retriedUnmapped);
+        Assert.Equal("RESERVED", retriedUnmapped.Status);
+        Assert.False(retriedUnmapped.AlreadyAllocated);
+        Assert.Equal(1, (await ledger.GetBalanceAsync(tenantId, warehouseId, mappedSku.SkuId))!.ReservedQty);
+
+        // Idempotent second retry on already-RESERVED order does not double-reserve
+        var secondRetry = await orders.RetryAllocationAsync(tenantId, unmapped.OrderId);
+        Assert.True(secondRetry!.AlreadyAllocated);
+        Assert.Equal(1, (await ledger.GetBalanceAsync(tenantId, warehouseId, mappedSku.SkuId))!.ReservedQty);
+
+        // 5. Replenish stock for BACKORDERED order (needs 5, had 2) and retry allocation -> BACKORDERED becomes RESERVED
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, sku.SkuId, 10, 5.00m, "USD", "r-cap-2"));
+        var retriedBackordered = await orders.RetryAllocationAsync(tenantId, backordered.OrderId);
+        Assert.NotNull(retriedBackordered);
+        Assert.Equal("RESERVED", retriedBackordered.Status);
+        Assert.Equal(5, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.ReservedQty);
     }
 }

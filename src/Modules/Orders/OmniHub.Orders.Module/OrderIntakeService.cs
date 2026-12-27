@@ -165,6 +165,98 @@ internal sealed class OrderIntakeService(
         return new IngestOrderResult(orderId, "RESERVED", AlreadyIngested: false);
     }
 
+    public async Task<RetryAllocationResult?> RetryAllocationAsync(
+        TenantId tenantId,
+        Guid orderId,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        if (orderId == Guid.Empty)
+        {
+            throw new ArgumentException("OrderId cannot be empty.", nameof(orderId));
+        }
+
+        OrderHeaderRow? order;
+        RawOrderLineRow[] rawLines;
+
+        await using (var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false))
+        {
+            order = await conn.QuerySingleOrDefaultAsync<OrderHeaderRow>(
+                new CommandDefinition(
+                    """
+                    SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                           warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
+                           carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt
+                    FROM orders
+                    WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                    """,
+                    new { TenantId = tenantId.Value, OrderId = orderId },
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            if (order is null)
+            {
+                return null;
+            }
+
+            if (order.Status is "RESERVED" or "PACKED" or "SHIPPED")
+            {
+                return new RetryAllocationResult(orderId, order.Status, AlreadyAllocated: true, order.StatusReason);
+            }
+
+            if (order.Status == "CANCELLED")
+            {
+                return new RetryAllocationResult(orderId, "CANCELLED", AlreadyAllocated: false, "Cancelled orders cannot be allocated.");
+            }
+
+            rawLines = (await conn.QueryAsync<RawOrderLineRow>(
+                new CommandDefinition(
+                    """
+                    SELECT external_sku AS ExternalSku, quantity AS Quantity
+                    FROM order_lines
+                    WHERE tenant_id = @TenantId AND order_id = @OrderId;
+                    """,
+                    new { TenantId = tenantId.Value, OrderId = orderId },
+                    cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+        }
+
+        var resolution = await catalogService.ResolveChannelLinesAsync(
+            tenantId,
+            order.ChannelId,
+            rawLines.Select(l => new ExternalOrderLineInput(l.ExternalSku, l.Quantity)).ToArray(),
+            ct).ConfigureAwait(false);
+
+        if (resolution.HasUnmapped)
+        {
+            var reason = $"Unmapped external SKUs: {string.Join(", ", resolution.UnmappedExternalSkus)}";
+            await UpdateOrderStatusAsync(tenantId, orderId, "UNMAPPED", reason, ct).ConfigureAwait(false);
+            return new RetryAllocationResult(orderId, "UNMAPPED", AlreadyAllocated: false, reason);
+        }
+
+        await ReplaceResolvedLinesAsync(tenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
+
+        var reserveResult = await inventoryLedger.ReserveAsync(
+            new ReserveInventoryCommand(
+                tenantId,
+                orderId,
+                order.WarehouseId,
+                IdempotencyKey: $"order-reserve:{orderId}",
+                Lines: resolution.LeafLines.Select(l => new ReserveLineItem(l.SkuId, l.Quantity)).ToArray()),
+            ct).ConfigureAwait(false);
+
+        if (!reserveResult.Succeeded)
+        {
+            await UpdateOrderStatusAsync(tenantId, orderId, "BACKORDERED", reserveResult.FailureReason, ct).ConfigureAwait(false);
+            return new RetryAllocationResult(orderId, "BACKORDERED", AlreadyAllocated: false, reserveResult.FailureReason);
+        }
+
+        await UpdateOrderStatusAsync(tenantId, orderId, "RESERVED", null, ct).ConfigureAwait(false);
+        return new RetryAllocationResult(orderId, "RESERVED", AlreadyAllocated: false);
+    }
+
     public async Task<CommitOrderPickResult> CommitPickLineAsync(CommitOrderPickCommand command, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -480,6 +572,35 @@ internal sealed class OrderIntakeService(
                 cancellationToken: ct)).ConfigureAwait(false);
     }
 
+    private async Task ReplaceResolvedLinesAsync(
+        TenantId tenantId,
+        Guid orderId,
+        IReadOnlyList<ResolvedLeafLine> leafLines,
+        CancellationToken ct)
+    {
+        await using var tx = await dbRouter.BeginTransactionAsync(tenantId, ct).ConfigureAwait(false);
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                DELETE FROM order_resolved_lines
+                WHERE tenant_id = @TenantId AND order_id = @OrderId;
+
+                INSERT INTO order_resolved_lines (tenant_id, order_id, sku_id, quantity, picked_qty)
+                SELECT @TenantId, @OrderId, l.sku_id, l.qty, 0
+                FROM unnest(@SkuIds::uuid[], @Quantities::bigint[]) AS l(sku_id, qty);
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OrderId = orderId,
+                    SkuIds = leafLines.Select(l => l.SkuId).ToArray(),
+                    Quantities = leafLines.Select(l => l.Quantity).ToArray(),
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
     private async Task UpdateOrderStatusAsync(
         TenantId tenantId,
         Guid orderId,
@@ -509,6 +630,8 @@ internal sealed class OrderIntakeService(
     }
 
     private sealed record ExistingOrderRow(Guid OrderId, string Status, string? StatusReason);
+
+    private sealed record RawOrderLineRow(string ExternalSku, long Quantity);
 
     private sealed record OrderHeaderRow(
         Guid OrderId,
