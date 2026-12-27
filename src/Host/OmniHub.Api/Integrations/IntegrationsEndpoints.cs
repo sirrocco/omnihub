@@ -38,6 +38,47 @@ internal static class IntegrationsEndpoints
         group.MapGet("/accounts", async (ITenantContext tenant, IChannelAccountStore store, CancellationToken ct) =>
             TypedResults.Ok(await store.ListAccountsAsync(tenant.TenantId, ct).ConfigureAwait(false)));
 
+        group.MapPost("/accounts/{channelId}", async (
+            string channelId,
+            SaveChannelAccountRequest req,
+            ITenantContext tenant,
+            IEnumerable<IChannelDescriptor> descriptors,
+            IChannelAccountStore store,
+            CancellationToken ct) =>
+        {
+            var descriptor = descriptors.FirstOrDefault(d =>
+                string.Equals(d.ChannelId, channelId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (descriptor is null)
+            {
+                return Results.NotFound(new { error = $"Unknown channel '{channelId}'." });
+            }
+
+            if (string.IsNullOrWhiteSpace(req.DisplayName))
+            {
+                return Results.BadRequest(new { error = "Store Name is required." });
+            }
+
+            var (baseUrl, settings, secrets) = PartitionFields(descriptor, req.Fields);
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                return Results.BadRequest(new { error = "Store / API URL (baseUrl) is required." });
+            }
+
+            var created = await store.CreateAccountAsync(
+                new CreateChannelAccountCommand(
+                    tenant.TenantId,
+                    descriptor.ChannelId,
+                    req.DisplayName.Trim(),
+                    baseUrl,
+                    settings,
+                    secrets,
+                    req.Enabled ?? true),
+                ct).ConfigureAwait(false);
+
+            return Results.Created($"/api/integrations/accounts/{created.ChannelId}/{created.AccountId}", created);
+        });
+
         group.MapPut("/accounts/{channelId}/{accountId}", async (
             string channelId,
             string accountId,
@@ -55,33 +96,7 @@ internal static class IntegrationsEndpoints
                 return Results.NotFound(new { error = $"Unknown channel '{channelId}'." });
             }
 
-            var fields = req.Fields ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var secrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string? baseUrl = null;
-
-            // Split submitted values strictly by the connector's declared field schema so secrets are always encrypted.
-            foreach (var field in descriptor.ConfigFields)
-            {
-                if (!fields.TryGetValue(field.Key, out var value) || string.IsNullOrWhiteSpace(value))
-                {
-                    continue;
-                }
-
-                if (string.Equals(field.Key, "baseUrl", StringComparison.OrdinalIgnoreCase))
-                {
-                    baseUrl = value.Trim();
-                }
-                else if (field.Kind == ChannelFieldKind.Secret)
-                {
-                    secrets[field.Key] = value.Trim();
-                }
-                else
-                {
-                    settings[field.Key] = value.Trim();
-                }
-            }
-
+            var (baseUrl, settings, secrets) = PartitionFields(descriptor, req.Fields);
             if (string.IsNullOrWhiteSpace(baseUrl))
             {
                 return Results.BadRequest(new { error = "Store / API URL (baseUrl) is required." });
@@ -191,6 +206,40 @@ internal static class IntegrationsEndpoints
         });
 
         return endpoints;
+    }
+
+    // Split submitted values strictly by the connector's declared field schema so secrets are always encrypted.
+    private static (string? BaseUrl, Dictionary<string, string> Settings, Dictionary<string, string> Secrets) PartitionFields(
+        IChannelDescriptor descriptor,
+        Dictionary<string, string>? submittedFields)
+    {
+        var fields = submittedFields ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var secrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? baseUrl = null;
+
+        foreach (var field in descriptor.ConfigFields)
+        {
+            if (!fields.TryGetValue(field.Key, out var value) || string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            if (string.Equals(field.Key, "baseUrl", StringComparison.OrdinalIgnoreCase))
+            {
+                baseUrl = value.Trim();
+            }
+            else if (field.Kind == ChannelFieldKind.Secret)
+            {
+                secrets[field.Key] = value.Trim();
+            }
+            else
+            {
+                settings[field.Key] = value.Trim();
+            }
+        }
+
+        return (baseUrl, settings, secrets);
     }
 
     internal sealed record ChannelFieldDescriptorDto(

@@ -127,31 +127,29 @@ import {
 
       @if (editingChannel(); as ch) {
         <div class="card">
-          <h2 style="margin-top: 0;">Configure {{ ch.displayName }}</h2>
+          <h2 style="margin-top: 0;">
+            Configure {{ ch.displayName }}
+            @if (isEditingExisting()) {
+              <code style="font-size: 0.85rem; margin-left: 0.5rem;">{{ formAccountId }}</code>
+            }
+          </h2>
           <p class="subtitle">Secrets are encrypted at rest and never returned to the browser. Leave saved secret fields blank to keep existing tokens.</p>
 
           <form (ngSubmit)="saveAccount()" class="stack" style="margin-top: 1.25rem; max-width: 720px;">
-            <div class="row">
-              <label class="field">
-                <span>Account ID (slug)</span>
-                <input
-                  type="text"
-                  [(ngModel)]="formAccountId"
-                  name="accountId"
-                  [readonly]="isEditingExisting()"
-                  placeholder="default or eu-store"
-                  required />
-              </label>
-
-              <label class="field">
-                <span>Display Name</span>
-                <input
-                  type="text"
-                  [(ngModel)]="formDisplayName"
-                  name="displayName"
-                  placeholder="e.g. EU Flagship Store" />
-              </label>
-            </div>
+            <label class="field">
+              <span>Store Name <strong>*</strong></span>
+              <input
+                type="text"
+                [(ngModel)]="formDisplayName"
+                name="displayName"
+                placeholder="e.g. EU Flagship Store"
+                required />
+              @if (!isEditingExisting()) {
+                <small class="muted">
+                  Auto-generated unique ID: <code>{{ previewSlug() }}</code>
+                </small>
+              }
+            </label>
 
             @for (field of ch.configFields; track field.key) {
               <label class="field">
@@ -314,14 +312,37 @@ export class IntegrationsPageComponent implements OnInit {
   }
 
   openNewAccountForm(channel: ChannelDescriptorDto): void {
-    const existingCount = this.accountsForChannel(channel.channelId).length;
     this.editingChannel.set(channel);
     this.isEditingExisting.set(false);
     this.editingConfiguredSecrets.set([]);
-    this.formAccountId = existingCount === 0 ? 'default' : `${channel.channelId}-${existingCount + 1}`;
+    this.formAccountId = '';
     this.formDisplayName = '';
     this.formFields.set({});
     this.feedbackMessage.set('');
+  }
+
+  previewSlug(): string {
+    const ch = this.editingChannel();
+    const fallback = ch?.channelId || 'store';
+    const base =
+      this.formDisplayName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || fallback;
+
+    const existing = new Set(
+      this.accountsForChannel(fallback).map((a) => a.accountId)
+    );
+    if (!existing.has(base)) {
+      return base;
+    }
+
+    let suffix = 2;
+    while (existing.has(`${base}-${suffix}`)) {
+      suffix++;
+    }
+    return `${base}-${suffix}`;
   }
 
   openEditAccountForm(account: ChannelAccountSummaryDto): void {
@@ -349,7 +370,7 @@ export class IntegrationsPageComponent implements OnInit {
 
   saveAccount(): void {
     const ch = this.editingChannel();
-    if (!ch || !this.formAccountId.trim()) {
+    if (!ch || !this.formDisplayName.trim()) {
       return;
     }
 
@@ -357,13 +378,19 @@ export class IntegrationsPageComponent implements OnInit {
     this.feedbackMessage.set('');
     this.feedbackError.set(false);
 
-    this.api
-      .saveChannelAccount(ch.channelId, this.formAccountId.trim(), {
-        displayName: this.formDisplayName.trim() || this.formAccountId.trim(),
-        fields: this.formFields(),
-        enabled: true,
-      })
-      .subscribe({
+    const request$ = this.isEditingExisting()
+      ? this.api.saveChannelAccount(ch.channelId, this.formAccountId.trim(), {
+          displayName: this.formDisplayName.trim(),
+          fields: this.formFields(),
+          enabled: true,
+        })
+      : this.api.createChannelAccount(ch.channelId, {
+          displayName: this.formDisplayName.trim(),
+          fields: this.formFields(),
+          enabled: true,
+        });
+
+    request$.subscribe({
         next: (saved) => {
           this.savingAccount.set(false);
           this.editingChannel.set(null);

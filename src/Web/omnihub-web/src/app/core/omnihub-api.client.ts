@@ -196,6 +196,16 @@ export class OmniHubApiClient {
     return this.http.get<ChannelAccountSummaryDto[]>('/api/integrations/accounts');
   }
 
+  createChannelAccount(
+    channelId: string,
+    body: { displayName: string; fields: Record<string, string>; enabled?: boolean }
+  ): Observable<ChannelAccountSummaryDto> {
+    return this.http.post<ChannelAccountSummaryDto>(
+      `/api/integrations/accounts/${encodeURIComponent(channelId)}`,
+      body
+    );
+  }
+
   saveChannelAccount(
     channelId: string,
     accountId: string,

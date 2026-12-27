@@ -17,6 +17,15 @@ internal sealed record ChannelAccountSummaryDto(
     bool Enabled,
     DateTimeOffset UpdatedAt);
 
+internal sealed record CreateChannelAccountCommand(
+    TenantId TenantId,
+    string ChannelId,
+    string DisplayName,
+    string BaseUrl,
+    IReadOnlyDictionary<string, string> Settings,
+    IReadOnlyDictionary<string, string> Secrets,
+    bool Enabled = true);
+
 internal sealed record UpsertChannelAccountCommand(
     TenantId TenantId,
     string ChannelId,
@@ -30,6 +39,7 @@ internal sealed record UpsertChannelAccountCommand(
 internal interface IChannelAccountStore
 {
     Task<IReadOnlyList<ChannelAccountSummaryDto>> ListAccountsAsync(TenantId tenantId, CancellationToken ct = default);
+    Task<ChannelAccountSummaryDto> CreateAccountAsync(CreateChannelAccountCommand command, CancellationToken ct = default);
     Task<ChannelAccountSummaryDto> UpsertAccountAsync(UpsertChannelAccountCommand command, CancellationToken ct = default);
     Task<bool> DeleteAccountAsync(TenantId tenantId, string channelId, string accountId, CancellationToken ct = default);
 }
@@ -69,6 +79,159 @@ internal sealed class PostgresChannelAccountStore(
                 cancellationToken: ct)).ConfigureAwait(false);
 
         return rows.Select(ToSummaryDto).ToArray();
+    }
+
+    public async Task<ChannelAccountSummaryDto> CreateAccountAsync(
+        CreateChannelAccountCommand command,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (command.TenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(command));
+        }
+
+        var channelId = command.ChannelId.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(channelId))
+        {
+            throw new ArgumentException("ChannelId is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(command.DisplayName))
+        {
+            throw new ArgumentException("DisplayName is required to generate a store account slug.");
+        }
+
+        var displayName = command.DisplayName.Trim();
+        var baseSlug = GenerateSlug(displayName, channelId);
+
+        var allowLocal = configuration.GetValue("Connectors:AllowLocalEndpoints", false) ||
+                         configuration.GetValue($"Connectors:{channelId}:AllowLocalEndpoints", false);
+        var validatedUri = OutboundUrlValidator.ValidateAndParse(command.BaseUrl, allowLocal);
+
+        var cleanSettings = command.Settings
+            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+        var cleanSecrets = command.Secrets
+            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+        var settingsJson = JsonSerializer.Serialize(cleanSettings);
+        var encryptedSecrets = cleanSecrets.Count > 0
+            ? _protector.Protect(JsonSerializer.Serialize(cleanSecrets))
+            : string.Empty;
+        var secretKeys = cleanSecrets.Keys.Order(StringComparer.Ordinal).ToArray();
+        var now = timeProvider.GetUtcNow();
+
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        var existingSlugs = (await tx.Connection.QueryAsync<string>(
+            new CommandDefinition(
+                """
+                SELECT account_id
+                FROM channel_accounts
+                WHERE tenant_id = @TenantId
+                  AND channel_id = @ChannelId
+                  AND (account_id = @BaseSlug OR account_id LIKE @SlugPrefix);
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    ChannelId = channelId,
+                    BaseSlug = baseSlug,
+                    SlugPrefix = $"{baseSlug}-%",
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal);
+
+        // Pick the first unused slug for this tenant+channel, with ON CONFLICT DO NOTHING to stay race-safe.
+        var suffix = 1;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var candidate = suffix == 1 ? baseSlug : $"{baseSlug}-{suffix}";
+            while (existingSlugs.Contains(candidate))
+            {
+                suffix++;
+                candidate = $"{baseSlug}-{suffix}";
+            }
+
+            var inserted = await tx.Connection.QuerySingleOrDefaultAsync<AccountSummaryRow>(
+                new CommandDefinition(
+                    """
+                    INSERT INTO channel_accounts (
+                        tenant_id, channel_id, account_id, display_name, base_url,
+                        settings_json, encrypted_secrets, secret_keys, enabled, created_at, updated_at
+                    )
+                    VALUES (
+                        @TenantId, @ChannelId, @AccountId, @DisplayName, @BaseUrl,
+                        @SettingsJson::jsonb, @EncryptedSecrets, @SecretKeys, @Enabled, @Now, @Now
+                    )
+                    ON CONFLICT (tenant_id, channel_id, account_id) DO NOTHING
+                    RETURNING channel_id AS ChannelId,
+                              account_id AS AccountId,
+                              display_name AS DisplayName,
+                              base_url AS BaseUrl,
+                              settings_json::text AS SettingsJson,
+                              secret_keys AS SecretKeys,
+                              enabled AS Enabled,
+                              updated_at AS UpdatedAt;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        ChannelId = channelId,
+                        AccountId = candidate,
+                        DisplayName = displayName,
+                        BaseUrl = validatedUri.ToString(),
+                        SettingsJson = settingsJson,
+                        EncryptedSecrets = encryptedSecrets,
+                        SecretKeys = secretKeys,
+                        command.Enabled,
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            if (inserted is not null)
+            {
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+                return ToSummaryDto(inserted);
+            }
+
+            existingSlugs.Add(candidate);
+            suffix++;
+        }
+
+        throw new InvalidOperationException("Unable to allocate a unique store account slug for this tenant.");
+    }
+
+    private static string GenerateSlug(string displayName, string fallback)
+    {
+        var chars = new List<char>(displayName.Length);
+        var lastWasDash = false;
+
+        foreach (var ch in displayName.ToLowerInvariant())
+        {
+            if (ch is (>= 'a' and <= 'z') or (>= '0' and <= '9'))
+            {
+                chars.Add(ch);
+                lastWasDash = false;
+            }
+            else if (!lastWasDash && chars.Count > 0)
+            {
+                chars.Add('-');
+                lastWasDash = true;
+            }
+
+            if (chars.Count >= 40)
+            {
+                break;
+            }
+        }
+
+        var slug = new string(chars.ToArray()).Trim('-');
+        return string.IsNullOrWhiteSpace(slug) ? fallback : slug;
     }
 
     public async Task<ChannelAccountSummaryDto> UpsertAccountAsync(
