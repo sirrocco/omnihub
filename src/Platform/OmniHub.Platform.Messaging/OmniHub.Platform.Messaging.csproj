@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OmniHub.Platform.Messaging</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

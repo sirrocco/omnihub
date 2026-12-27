@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/Platform/">
+    <Project Path="src/Platform/OmniHub.Platform.Abstractions/OmniHub.Platform.Abstractions.csproj" />
+    <Project Path="src/Platform/OmniHub.Platform.Data/OmniHub.Platform.Data.csproj" />
+    <Project Path="src/Platform/OmniHub.Platform.Messaging/OmniHub.Platform.Messaging.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/">
+    <Project Path="src/Modules/ControlPlane/OmniHub.ControlPlane.Contracts/OmniHub.ControlPlane.Contracts.csproj" />
+    <Project Path="src/Modules/ControlPlane/OmniHub.ControlPlane.Module/OmniHub.ControlPlane.Module.csproj" />
+    <Project Path="src/Modules/Inventory/OmniHub.Inventory.Contracts/OmniHub.Inventory.Contracts.csproj" />
+    <Project Path="src/Modules/Inventory/OmniHub.Inventory.Module/OmniHub.Inventory.Module.csproj" />
+    <Project Path="src/Modules/Orders/OmniHub.Orders.Contracts/OmniHub.Orders.Contracts.csproj" />
+    <Project Path="src/Modules/Orders/OmniHub.Orders.Module/OmniHub.Orders.Module.csproj" />
+  </Folder>
+  <Folder Name="/src/Host/">
+    <Project Path="src/Host/OmniHub.Api/OmniHub.Api.csproj" />
+    <Project Path="src/Host/OmniHub.EdgeProxy/OmniHub.EdgeProxy.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OmniHub.ArchTests/OmniHub.ArchTests.csproj" />
+  </Folder>
+</Solution>

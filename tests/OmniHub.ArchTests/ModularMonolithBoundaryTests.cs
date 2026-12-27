@@ -1,0 +1,188 @@
+using System.Reflection;
+using NetArchTest.Rules;
+using OmniHub.ControlPlane.Contracts;
+using OmniHub.ControlPlane.Module;
+using OmniHub.Inventory.Contracts;
+using OmniHub.Inventory.Module;
+using OmniHub.Orders.Contracts;
+using OmniHub.Orders.Module;
+using Xunit;
+
+namespace OmniHub.ArchTests;
+
+public sealed class ModularMonolithBoundaryTests
+{
+    private static readonly Assembly ControlPlaneContractsAssembly = typeof(ITenantDirectory).Assembly;
+    private static readonly Assembly ControlPlaneModuleAssembly = typeof(ControlPlaneModule).Assembly;
+
+    private static readonly Assembly[] DataPlaneContracts =
+    [
+        typeof(IInventoryLedger).Assembly,
+        typeof(IOrderIntake).Assembly,
+    ];
+
+    private static readonly Assembly[] DataPlaneModules =
+    [
+        typeof(InventoryModule).Assembly,
+        typeof(OrdersModule).Assembly,
+    ];
+
+    private static readonly Assembly[] ConnectorAssemblies = [];
+
+    private static Assembly[] AllContracts => [ControlPlaneContractsAssembly, .. DataPlaneContracts];
+    private static Assembly[] AllModules => [ControlPlaneModuleAssembly, .. DataPlaneModules];
+
+    [Fact]
+    public void Rule1_Contracts_Must_Remain_Pure_Without_Infrastructure_Or_Module_Dependencies()
+    {
+        string[] forbidden =
+        [
+            "OmniHub.Platform.Data",
+            "OmniHub.Platform.Messaging",
+            "Npgsql",
+            "Dapper",
+            "Microsoft.AspNetCore",
+            "OmniHub.Connectors",
+        ];
+
+        foreach (var assembly in AllContracts)
+        {
+            var result = Types.InAssembly(assembly)
+                .ShouldNot()
+                .HaveDependencyOnAny(forbidden)
+                .GetResult();
+
+            Assert.True(result.IsSuccessful, $"Contract assembly {assembly.GetName().Name} has forbidden dependencies: {FormatFailures(result)}");
+
+            var referencedModules = assembly.GetReferencedAssemblies()
+                .Where(a => a.Name is not null && a.Name.EndsWith(".Module", StringComparison.Ordinal))
+                .Select(a => a.Name!)
+                .ToArray();
+
+            Assert.Empty(referencedModules);
+        }
+    }
+
+    [Fact]
+    public void Rule2_Modules_Must_Not_Reference_Sibling_Modules_Or_Connectors()
+    {
+        foreach (var module in AllModules)
+        {
+            var ownName = module.GetName().Name!;
+            var forbiddenSiblingModules = AllModules
+                .Select(m => m.GetName().Name!)
+                .Where(name => !string.Equals(name, ownName, StringComparison.Ordinal))
+                .Append("OmniHub.Connectors")
+                .ToArray();
+
+            var result = Types.InAssembly(module)
+                .ShouldNot()
+                .HaveDependencyOnAny(forbiddenSiblingModules)
+                .GetResult();
+
+            Assert.True(result.IsSuccessful, $"Module {ownName} must not depend on sibling modules or connectors: {FormatFailures(result)}");
+
+            var illegalRefs = module.GetReferencedAssemblies()
+                .Select(a => a.Name)
+                .Where(name => name is not null && forbiddenSiblingModules.Any(f => name.StartsWith(f, StringComparison.Ordinal)))
+                .ToArray();
+
+            Assert.Empty(illegalRefs);
+        }
+    }
+
+    [Fact]
+    public void Rule3_Modules_Must_Not_Reference_Npgsql_Directly()
+    {
+        foreach (var module in AllModules)
+        {
+            var result = Types.InAssembly(module)
+                .ShouldNot()
+                .HaveDependencyOn("Npgsql")
+                .GetResult();
+
+            Assert.True(result.IsSuccessful, $"Module {module.GetName().Name} must acquire connections via ITenantDbRouter, not Npgsql directly: {FormatFailures(result)}");
+
+            var npgsqlRefs = module.GetReferencedAssemblies()
+                .Where(a => string.Equals(a.Name, "Npgsql", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            Assert.Empty(npgsqlRefs);
+        }
+    }
+
+    [Fact]
+    public void Rule4_ControlPlane_Must_Remain_Isolated_From_DataPlane()
+    {
+        var dataPlaneNamespaces = DataPlaneContracts
+            .Concat(DataPlaneModules)
+            .Select(a => a.GetName().Name!)
+            .ToArray();
+
+        var controlPlaneResult = Types.InAssembly(ControlPlaneModuleAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(dataPlaneNamespaces)
+            .GetResult();
+
+        Assert.True(controlPlaneResult.IsSuccessful, $"ControlPlane must not depend on DataPlane: {FormatFailures(controlPlaneResult)}");
+
+        var illegalControlPlaneRefs = ControlPlaneModuleAssembly.GetReferencedAssemblies()
+            .Select(a => a.Name)
+            .Where(name => name is not null && dataPlaneNamespaces.Contains(name, StringComparer.Ordinal))
+            .ToArray();
+
+        Assert.Empty(illegalControlPlaneRefs);
+    }
+
+    [Fact]
+    public void Rule5_Modules_May_Expose_Only_Their_Single_Static_Module_Registration_Class()
+    {
+        foreach (var module in AllModules)
+        {
+            var publicTypes = module.GetExportedTypes();
+
+            Assert.Single(publicTypes);
+            var registrationType = publicTypes[0];
+            Assert.EndsWith("Module", registrationType.Name, StringComparison.Ordinal);
+            Assert.True(
+                registrationType is { IsAbstract: true, IsSealed: true },
+                $"Public entrypoint {registrationType.FullName} must be a static class.");
+        }
+    }
+
+    [Fact]
+    public void Rule6_Connectors_Must_Be_Isolated_And_Expose_Only_Registration_Class()
+    {
+        string[] forbidden =
+        [
+            "OmniHub.Platform.Data",
+            "Npgsql",
+            "Dapper",
+        ];
+
+        foreach (var connector in ConnectorAssemblies)
+        {
+            var ownName = connector.GetName().Name!;
+            var forbiddenSiblings = ConnectorAssemblies
+                .Select(c => c.GetName().Name!)
+                .Where(name => !string.Equals(name, ownName, StringComparison.Ordinal))
+                .Concat(AllModules.Select(m => m.GetName().Name!))
+                .Concat(forbidden)
+                .ToArray();
+
+            var result = Types.InAssembly(connector)
+                .ShouldNot()
+                .HaveDependencyOnAny(forbiddenSiblings)
+                .GetResult();
+
+            Assert.True(result.IsSuccessful, $"Connector {ownName} violates isolation: {FormatFailures(result)}");
+
+            var publicTypes = connector.GetExportedTypes();
+            Assert.Single(publicTypes);
+            Assert.EndsWith("ConnectorRegistration", publicTypes[0].Name, StringComparison.Ordinal);
+        }
+    }
+
+    private static string FormatFailures(TestResult result) =>
+        result.FailingTypeNames is null ? "none" : string.Join(", ", result.FailingTypeNames);
+}
