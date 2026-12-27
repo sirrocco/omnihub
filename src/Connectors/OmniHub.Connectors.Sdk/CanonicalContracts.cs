@@ -45,6 +45,7 @@ public abstract record ListingSyncOutcome
 {
     public sealed record Updated : ListingSyncOutcome;
     public sealed record AlreadyEnded : ListingSyncOutcome;
+    public sealed record ShadowIntercepted(string Operation, string Summary) : ListingSyncOutcome;
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : ListingSyncOutcome;
     public sealed record RejectedPermanent(ConnectorErrorCode Code, string SafeMessage) : ListingSyncOutcome;
 }
@@ -70,6 +71,11 @@ public abstract record LabelCreationOutcome
         LabelFormat Format,
         string CarrierRef,
         bool ChannelAlreadyNotified = false) : LabelCreationOutcome;
+
+    public sealed record ShadowSimulated(
+        string TrackingNumber,
+        LabelFormat Format,
+        string Summary) : LabelCreationOutcome;
 
     public sealed record RejectedPermanent(CarrierErrorCode Code, string SafeMessage) : LabelCreationOutcome;
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelCreationOutcome;

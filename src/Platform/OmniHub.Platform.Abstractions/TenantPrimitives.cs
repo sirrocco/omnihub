@@ -25,6 +25,29 @@ public interface ITenantCellResolver
     ValueTask<string> ResolveCellIdAsync(TenantId tenantId, CancellationToken ct = default);
 }
 
+public enum TenantExecutionMode
+{
+    /// <summary>
+    /// Safe onboarding / kill-switch mode: inbound reads and internal ledger mutations run normally,
+    /// while all outbound marketplace writes and billable courier side effects are intercepted and logged.
+    /// </summary>
+    Shadow,
+
+    /// <summary>
+    /// Standard production execution with outbound marketplace sync and live courier label creation enabled.
+    /// </summary>
+    Live,
+}
+
+public interface ITenantExecutionModeResolver
+{
+    /// <summary>
+    /// Resolves the tenant's active execution mode. Must fail closed to <see cref="TenantExecutionMode.Shadow"/>
+    /// if the tenant cannot be resolved.
+    /// </summary>
+    ValueTask<TenantExecutionMode> GetExecutionModeAsync(TenantId tenantId, CancellationToken ct = default);
+}
+
 public interface ITenantStorageRouter
 {
     string GetTenantPrefix(TenantId tenantId);

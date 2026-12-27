@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using OmniHub.Automation.Contracts;
+using OmniHub.ControlPlane.Contracts;
 using OmniHub.Invoicing.Contracts;
 using OmniHub.Orders.Contracts;
 using OmniHub.Platform.Abstractions;
@@ -63,5 +64,33 @@ public sealed class SecurityRegressionTests(InventoryPostgresFixture fixture)
         await Assert.ThrowsAsync<ArgumentException>(() =>
             invoicing.IssueInvoiceAsync(new IssueInvoiceCommand(
                 tenantId, Guid.CreateVersion7(), "THIS-SERIES-IS-WAY-TOO-LONG", 100m, 0.23m, "USD", "key-2")));
+    }
+
+    [Fact]
+    public async Task ControlPlane_Tenant_ExecutionMode_Defaults_FailClosed_To_Shadow_And_Supports_Live_Toggle()
+    {
+        var (provider, _, _, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var directory = provider.GetRequiredService<ITenantDirectory>();
+        var resolver = provider.GetRequiredService<ITenantExecutionModeResolver>();
+
+        // Unknown tenant must fail closed to Shadow
+        Assert.Equal(TenantExecutionMode.Shadow, await resolver.GetExecutionModeAsync(TenantId.New()));
+
+        var slug = $"pilot-{Guid.NewGuid():N}"[..16];
+        var created = await directory.CreateTenantAsync(new CreateTenantCommand(slug, "Pilot Merchant"));
+        Assert.Equal(TenantExecutionMode.Shadow, created.ExecutionMode);
+        Assert.Equal(TenantExecutionMode.Shadow, await resolver.GetExecutionModeAsync(created.TenantId));
+
+        // Graduate to Live
+        var live = await directory.SetExecutionModeAsync(created.TenantId, TenantExecutionMode.Live);
+        Assert.Equal(TenantExecutionMode.Live, live!.ExecutionMode);
+        Assert.Equal(TenantExecutionMode.Live, await resolver.GetExecutionModeAsync(created.TenantId));
+
+        // Instant kill switch back to Shadow
+        var halted = await directory.SetExecutionModeAsync(created.TenantId, TenantExecutionMode.Shadow);
+        Assert.Equal(TenantExecutionMode.Shadow, halted!.ExecutionMode);
+        Assert.Equal(TenantExecutionMode.Shadow, await resolver.GetExecutionModeAsync(created.TenantId));
     }
 }

@@ -201,6 +201,65 @@ public sealed class SandboxConnectorTests
         Assert.Equal("api.allegro.pl", valid.Host);
     }
 
+    [Fact]
+    public async Task ExecutionModePolicy_Intercepts_All_Outbound_Writes_In_Shadow_And_Allows_In_Live()
+    {
+        var httpCalls = 0;
+        var pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.4-LIVE");
+
+        await using var provider = BuildProvider(req =>
+        {
+            Interlocked.Increment(ref httpCalls);
+            if (req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"trackingNumber":"LIVE-TRK-1","labelBase64":"{{Convert.ToBase64String(pdfBytes)}}","format":"PDF","carrierReference":"REF-1"}""",
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var tenantId = TenantId.New();
+        var currentMode = TenantExecutionMode.Shadow;
+        var resolver = new InMemoryModeResolver(_ => currentMode);
+        var intercepts = new List<ShadowInterceptRecord>();
+
+        var publisher = new ExecutionModeListingPublisher(
+            provider.GetRequiredService<IListingPublisher>(), resolver, intercepts.Add);
+        var carrier = new ExecutionModeCarrierGateway(
+            provider.GetRequiredService<ICarrierGateway>(), resolver, intercepts.Add);
+
+        var shipment = new CanonicalShipmentRequest(
+            tenantId, "acc-1", Guid.CreateVersion7(), "Jane Doe", "Main 1", "00-001", "Warsaw", "PL", 1.0m);
+
+        // Shadow Mode: ZERO HTTP calls sent; explicit ShadowIntercepted / ShadowSimulated returned
+        Assert.IsType<ListingSyncOutcome.ShadowIntercepted>(await publisher.PushStockAsync(tenantId, "acc-1", "LST-1", 42));
+        Assert.IsType<ListingSyncOutcome.ShadowIntercepted>(await publisher.PushPriceAsync(tenantId, "acc-1", "LST-1", 19.99m, "USD"));
+        Assert.IsType<ListingSyncOutcome.ShadowIntercepted>(await publisher.PushTrackingAsync(tenantId, "acc-1", "ORD-1", "inpost", "TRK-1"));
+        var simLabel = Assert.IsType<LabelCreationOutcome.ShadowSimulated>(await carrier.CreateLabelAsync(shipment, "lbl-shadow"));
+        Assert.StartsWith("SHADOW-", simLabel.TrackingNumber, StringComparison.Ordinal);
+        Assert.Equal(0, httpCalls);
+        Assert.Equal(4, intercepts.Count);
+
+        // Cutover to Live Mode: exact same pipeline now executes real HTTP calls
+        currentMode = TenantExecutionMode.Live;
+        Assert.IsType<ListingSyncOutcome.Updated>(await publisher.PushStockAsync(tenantId, "acc-1", "LST-1", 42));
+        var liveLabel = Assert.IsType<LabelCreationOutcome.Created>(await carrier.CreateLabelAsync(shipment, "lbl-live"));
+        Assert.Equal("LIVE-TRK-1", liveLabel.TrackingNumber);
+        Assert.Equal(2, httpCalls);
+    }
+
+    private sealed class InMemoryModeResolver(Func<TenantId, TenantExecutionMode> lookup) : ITenantExecutionModeResolver
+    {
+        public ValueTask<TenantExecutionMode> GetExecutionModeAsync(TenantId tenantId, CancellationToken ct = default) =>
+            ValueTask.FromResult(lookup(tenantId));
+    }
+
     private static ServiceProvider BuildProvider(
         Func<HttpRequestMessage, HttpResponseMessage> responder,
         int rateLimitPermitLimit = 50)
