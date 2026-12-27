@@ -31,3 +31,5 @@ Thumbs.db
 .env.*
 appsettings.Local.json
 appsettings.Development.local.json
+*.sqlite
+*.sqlite-journal

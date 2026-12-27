@@ -37,15 +37,25 @@ services:
       timeout: 3s
       retries: 10
 
-  # Optional Phase 5 live webstore demo: `docker compose --profile demo up`
+  # Optional Phase 5 live webstore demo: `podman compose --profile demo up --build` (or `docker compose --profile demo up --build`)
   vendure:
-    image: ghcr.io/vendure-ecommerce/vendure:latest
+    build:
+      context: ./demo/vendure-store
     container_name: omnihub-vendure-demo
     profiles: ["demo"]
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "3000:3000"
     environment:
       PORT: "3000"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_NAME: "omnihub"
+      DB_SCHEMA: "vendure_demo"
+      DB_USERNAME: "omnihub"
+      DB_PASSWORD: "omnihub_dev"
       SUPERADMIN_USERNAME: "superadmin"
       SUPERADMIN_PASSWORD: "superadmin_dev"
 

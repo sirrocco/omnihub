@@ -78,6 +78,65 @@ public sealed class VendureConnectorTests
         Assert.IsType<ListingSyncOutcome.AlreadyEnded>(await publisher.PushStockAsync(tenantId, "acc-1", "var-deleted", 0));
     }
 
+    [Fact]
+    public async Task Vendure_AuthHandler_Logs_In_Caches_Bearer_Token_And_Refreshes_On_401()
+    {
+        var loginCalls = 0;
+        var seenAuthHeaders = new List<string?>();
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Connectors:Vendure:AdminApiUrl"] = "https://vendure.test/admin-api",
+                ["Connectors:Vendure:AdminUsername"] = "superadmin",
+                ["Connectors:Vendure:AdminPassword"] = "superadmin_dev",
+                ["Connectors:Vendure:WebhookSecret"] = WebhookSecret,
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddVendureConnector(config, () => new StubHttpMessageHandler(req =>
+        {
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (body.Contains("mutation Login", StringComparison.Ordinal))
+            {
+                loginCalls++;
+                var loginResp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":{"login":{"id":"1","identifier":"superadmin"}}}""", Encoding.UTF8, "application/json"),
+                };
+                loginResp.Headers.Add("vendure-auth-token", $"tok-{loginCalls}");
+                return loginResp;
+            }
+
+            var auth = req.Headers.Authorization?.ToString();
+            seenAuthHeaders.Add(auth);
+
+            // Simulate expired token on the 2nd business call
+            if (seenAuthHeaders.Count == 2 && auth == "Bearer tok-1")
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"data":{"ok":true}}""", Encoding.UTF8, "application/json"),
+            };
+        }));
+
+        await using var provider = services.BuildServiceProvider();
+        var publisher = provider.GetRequiredService<IListingPublisher>();
+        var tenantId = TenantId.New();
+
+        // Call 1: logs in once (tok-1) and succeeds
+        Assert.IsType<ListingSyncOutcome.Updated>(await publisher.PushStockAsync(tenantId, "acc-1", "v-1", 10));
+        // Call 2: gets 401 with tok-1, refreshes to tok-2, and succeeds
+        Assert.IsType<ListingSyncOutcome.Updated>(await publisher.PushStockAsync(tenantId, "acc-1", "v-2", 5));
+
+        Assert.Equal(2, loginCalls);
+        Assert.Equal(["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"], seenAuthHeaders);
+    }
+
     private static ServiceProvider BuildProvider(Func<HttpRequestMessage, HttpResponseMessage> responder)
     {
         var config = new ConfigurationBuilder()

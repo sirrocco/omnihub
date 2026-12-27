@@ -17,12 +17,15 @@ public static class VendureConnectorRegistration
     {
         services.Configure<VendureOptions>(configuration.GetSection(VendureOptions.SectionName));
         services.AddSingleton<VendureRateLimiter>();
+        services.AddSingleton<VendureTokenCache>();
+        services.AddTransient<VendureAuthHandler>();
 
         var clientBuilder = services.AddHttpClient(ReadClientName, (sp, client) =>
         {
             var opts = sp.GetRequiredService<IOptions<VendureOptions>>().Value;
             client.BaseAddress = new Uri(opts.AdminApiUrl);
-        });
+        })
+        .AddHttpMessageHandler<VendureAuthHandler>();
 
         if (primaryHandlerFactory is not null)
         {
