@@ -20,8 +20,7 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
     await expect(page.getByRole('heading', { name: 'Automations (IF / THEN)' })).toBeVisible();
 
     await page.getByRole('link', { name: 'Integrations' }).click();
-    await expect(page.getByRole('heading', { name: 'Integrations & Sync Health' })).toBeVisible();
-    await expect(page.getByText('Vendure Webstore (GraphQL)')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Integrations & Store Accounts' })).toBeVisible();
   });
 
   test('packing station locks label creation during UncertainTimeout until reconciled', async ({ page }) => {
@@ -50,5 +49,104 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
     await page.getByRole('button', { name: 'Add Automation Rule' }).click();
 
     await expect(page.getByText('Auto-pack priority orders')).toBeVisible();
+  });
+
+  test('integrations configures a Shopify store, shows Sync Listings, and maps unmatched listings', async ({ page }) => {
+    const accounts: Array<Record<string, unknown>> = [];
+
+    await page.route('**/api/integrations/channels', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            channelId: 'shopify',
+            displayName: 'Shopify Admin API (REST + Webhooks)',
+            kind: 'Webstore',
+            supportsListingSync: true,
+            configFields: [
+              { key: 'baseUrl', label: 'Store URL', kind: 'url', required: true, placeholder: 'https://your-store.myshopify.com' },
+              { key: 'accessToken', label: 'Admin API Access Token', kind: 'secret', required: true, placeholder: 'shpat_...' },
+            ],
+          },
+        ]),
+      })
+    );
+
+    await page.route('**/api/integrations/accounts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(accounts),
+      })
+    );
+
+    await page.route('**/api/integrations/accounts/shopify', async (route) => {
+      const body = route.request().postDataJSON();
+      const created = {
+        channelId: 'shopify',
+        accountId: 'eu-flagship-store',
+        displayName: body.displayName,
+        baseUrl: body.fields.baseUrl,
+        settings: {},
+        configuredSecrets: ['accessToken'],
+        enabled: true,
+        updatedAt: '2026-12-27T19:00:00Z',
+      };
+      accounts.push(created);
+      await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(created) });
+    });
+
+    await page.route('**/api/catalog/skus', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ skuId: 'sku-1', skuCode: 'BEANS-250G', name: 'Espresso Beans 250g', isBundle: false }]),
+      })
+    );
+
+    await page.route('**/api/integrations/shopify/sync-listings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          channelId: 'shopify',
+          fetchedCount: 1,
+          linkedCount: 0,
+          createdSkusCount: 0,
+          retriedOrdersCount: 0,
+          allocatedOrdersCount: 0,
+          unmatchedListings: [
+            { externalListingId: '49006', externalSku: 'COFFEE-6PK', title: 'Espresso 6-Pack', price: 64, currency: 'EUR' },
+          ],
+        }),
+      })
+    );
+
+    await page.route('**/api/catalog/listings', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ listingId: 'l-1' }) })
+    );
+
+    await page.goto('/integrations');
+
+    await expect(page.getByRole('heading', { name: 'Connected Store Accounts' })).toHaveCount(0);
+    await page.getByRole('button', { name: '+ Configure Store' }).click();
+
+    await page.getByLabel(/Store Name/).fill('EU Flagship Store');
+    await expect(page.getByText('Auto-generated unique ID: eu-flagship-store')).toBeVisible();
+    await page.getByLabel(/Store URL/).fill('https://eu-flagship.myshopify.com');
+    await page.getByLabel(/Admin API Access Token/).fill('shpat_test_123');
+    await page.getByRole('button', { name: 'Save Store Configuration' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Connected Store Accounts' })).toBeVisible();
+    await expect(page.getByText('eu-flagship-store', { exact: true })).toBeVisible();
+    await expect(page.getByText('1 encrypted')).toBeVisible();
+
+    const syncButton = page.getByRole('button', { name: 'Sync Listings' });
+    await expect(syncButton).toBeVisible();
+    await syncButton.click();
+
+    await expect(page.getByRole('heading', { name: 'Unmatched shopify Listings (1)' })).toBeVisible();
+    await expect(page.getByText('COFFEE-6PK')).toBeVisible();
   });
 });
