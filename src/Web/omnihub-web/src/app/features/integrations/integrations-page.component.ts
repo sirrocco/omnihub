@@ -30,7 +30,9 @@ import {
       </header>
 
       @if (feedbackMessage()) {
-        <p class="feedback" [class.error]="feedbackError()">{{ feedbackMessage() }}</p>
+        <div class="alert" [class.warning]="feedbackError()" [class.success]="!feedbackError()">
+          {{ feedbackMessage() }}
+        </div>
       }
 
       <div class="card">
@@ -58,7 +60,7 @@ import {
                   }
                 </td>
                 <td>
-                  <button type="button" class="btn-secondary" (click)="openNewAccountForm(ch)">
+                  <button type="button" class="btn secondary" (click)="openNewAccountForm(ch)">
                     + Configure Store
                   </button>
                 </td>
@@ -99,20 +101,20 @@ import {
                       <span class="badge">{{ acc.configuredSecrets.length }} encrypted</span>
                     }
                   </td>
-                  <td style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                    <button type="button" class="btn-secondary" (click)="openEditAccountForm(acc)">
+                  <td class="actions">
+                    <button type="button" class="btn secondary" (click)="openEditAccountForm(acc)">
                       Edit
                     </button>
                     @if (channelSupportsSync(acc.channelId)) {
                       <button
                         type="button"
-                        class="btn-primary"
+                        class="btn primary"
                         [disabled]="syncingKey() === acc.channelId + ':' + acc.accountId"
                         (click)="syncListings(acc.channelId, acc.accountId)">
                         {{ syncingKey() === acc.channelId + ':' + acc.accountId ? 'Syncing...' : 'Sync Listings' }}
                       </button>
                     }
-                    <button type="button" class="btn-secondary" (click)="deleteAccount(acc)">
+                    <button type="button" class="btn secondary" (click)="deleteAccount(acc)">
                       Remove
                     </button>
                   </td>
@@ -124,33 +126,35 @@ import {
       }
 
       @if (editingChannel(); as ch) {
-        <div class="card" style="margin-top: 1.5rem;">
-          <h2>Configure {{ ch.displayName }}</h2>
+        <div class="card">
+          <h2 style="margin-top: 0;">Configure {{ ch.displayName }}</h2>
           <p class="subtitle">Secrets are encrypted at rest and never returned to the browser. Leave saved secret fields blank to keep existing tokens.</p>
 
-          <form (ngSubmit)="saveAccount()" class="form-grid" style="margin-top: 1rem;">
-            <label>
-              Account ID (slug)
-              <input
-                type="text"
-                [(ngModel)]="formAccountId"
-                name="accountId"
-                [readonly]="isEditingExisting()"
-                placeholder="default or eu-store"
-                required />
-            </label>
+          <form (ngSubmit)="saveAccount()" class="stack" style="margin-top: 1.25rem; max-width: 720px;">
+            <div class="row">
+              <label class="field">
+                <span>Account ID (slug)</span>
+                <input
+                  type="text"
+                  [(ngModel)]="formAccountId"
+                  name="accountId"
+                  [readonly]="isEditingExisting()"
+                  placeholder="default or eu-store"
+                  required />
+              </label>
 
-            <label>
-              Display Name
-              <input
-                type="text"
-                [(ngModel)]="formDisplayName"
-                name="displayName"
-                placeholder="e.g. EU Flagship Store" />
-            </label>
+              <label class="field">
+                <span>Display Name</span>
+                <input
+                  type="text"
+                  [(ngModel)]="formDisplayName"
+                  name="displayName"
+                  placeholder="e.g. EU Flagship Store" />
+              </label>
+            </div>
 
             @for (field of ch.configFields; track field.key) {
-              <label>
+              <label class="field">
                 <span>
                   {{ field.label }}
                   @if (field.required) { <strong>*</strong> }
@@ -185,11 +189,11 @@ import {
               </label>
             }
 
-            <div style="display: flex; gap: 0.75rem; align-items: center; grid-column: 1 / -1;">
-              <button type="submit" class="btn-primary" [disabled]="savingAccount()">
+            <div class="actions" style="margin-top: 0.5rem;">
+              <button type="submit" class="btn primary" [disabled]="savingAccount()">
                 {{ savingAccount() ? 'Saving...' : 'Save Store Configuration' }}
               </button>
-              <button type="button" class="btn-secondary" (click)="closeForm()">Cancel</button>
+              <button type="button" class="btn secondary" (click)="closeForm()">Cancel</button>
             </div>
           </form>
         </div>
@@ -242,7 +246,7 @@ import {
                     <td>
                       <button
                         type="button"
-                        class="btn-primary"
+                        class="btn primary"
                         [disabled]="!selectedSkuByListing()[item.externalListingId]"
                         (click)="mapUnmatched(sync.channelId, item)">
                         Map
