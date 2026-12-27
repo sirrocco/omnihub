@@ -21,6 +21,7 @@
   <Folder Name="/src/Connectors/">
     <Project Path="src/Connectors/OmniHub.Connectors.Sdk/OmniHub.Connectors.Sdk.csproj" />
     <Project Path="src/Connectors/OmniHub.Connectors.Sandbox/OmniHub.Connectors.Sandbox.csproj" />
+    <Project Path="src/Connectors/OmniHub.Connectors.Vendure/OmniHub.Connectors.Vendure.csproj" />
   </Folder>
   <Folder Name="/src/Host/">
     <Project Path="src/Host/OmniHub.Api/OmniHub.Api.csproj" />
@@ -30,6 +31,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/OmniHub.ArchTests/OmniHub.ArchTests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Sandbox.Tests/OmniHub.Connectors.Sandbox.Tests.csproj" />
+    <Project Path="tests/OmniHub.Connectors.Vendure.Tests/OmniHub.Connectors.Vendure.Tests.csproj" />
     <Project Path="tests/OmniHub.Inventory.IntegrationTests/OmniHub.Inventory.IntegrationTests.csproj" />
   </Folder>
 </Solution>

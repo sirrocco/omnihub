@@ -5,6 +5,7 @@ using OmniHub.Automation.Module;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Catalog.Module;
 using OmniHub.Connectors.Sandbox;
+using OmniHub.Connectors.Vendure;
 using OmniHub.ControlPlane.Contracts;
 using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Contracts;
@@ -43,6 +44,7 @@ public sealed class ModularMonolithBoundaryTests
     private static readonly Assembly[] ConnectorAssemblies =
     [
         typeof(SandboxConnectorRegistration).Assembly,
+        typeof(VendureConnectorRegistration).Assembly,
     ];
 
     private static Assembly[] AllContracts => [ControlPlaneContractsAssembly, .. DataPlaneContracts];
