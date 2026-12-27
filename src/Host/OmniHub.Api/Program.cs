@@ -9,6 +9,7 @@ using OmniHub.Orders.Module;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
 using OmniHub.Platform.Messaging;
+using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,6 +17,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, HttpTenantContext>();
 builder.Services.AddSingleton(new ActivitySource("OmniHub.Api"));
 builder.Services.AddSignalR();
+builder.Services.AddOpenApi();
 
 builder.Services
     .AddPlatformData(builder.Configuration)
@@ -36,7 +38,15 @@ if (app.Configuration.GetValue("Database:AutoMigrate", false))
     await migrator.MigrateCellAsync("shared-1");
 }
 
-app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "OmniHub.Api" }));
+app.MapOpenApi();
+app.MapScalarApiReference(options =>
+{
+    options.Title = "OmniHub API";
+    options.Theme = ScalarTheme.DeepSpace;
+});
+
+app.MapGet("/", () => Results.Redirect("/scalar/v1")).ExcludeFromDescription();
+app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "OmniHub.Api" })).WithTags("System");
 
 app.MapControlPlaneEndpoints();
 app.MapCatalogEndpoints();
