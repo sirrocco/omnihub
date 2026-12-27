@@ -54,6 +54,23 @@ public static class InventoryModule
             return TypedResults.NoContent();
         });
 
+        group.MapPost("/returns", async (RestockReturnRequest req, ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
+        {
+            var result = await ledger.RestockReturnAsync(
+                new RestockReturnCommand(
+                    tenant.TenantId,
+                    req.OrderId,
+                    req.WarehouseId,
+                    req.BinId,
+                    req.SkuId,
+                    req.Quantity,
+                    req.UnitCost,
+                    req.Currency,
+                    req.Condition,
+                    req.IdempotencyKey), ct).ConfigureAwait(false);
+            return TypedResults.Ok(result);
+        });
+
         group.MapGet("/balances/{warehouseId:guid}/{skuId:guid}", async (
             Guid warehouseId,
             Guid skuId,
@@ -85,5 +102,16 @@ public static class InventoryModule
         Guid SkuId,
         long DeltaQuantity,
         string Reason,
+        string IdempotencyKey);
+
+    private sealed record RestockReturnRequest(
+        Guid OrderId,
+        Guid WarehouseId,
+        Guid BinId,
+        Guid SkuId,
+        long Quantity,
+        decimal UnitCost,
+        string Currency,
+        ReturnCondition Condition,
         string IdempotencyKey);
 }

@@ -53,6 +53,26 @@ public sealed record AdjustInventoryCommand(
     string Reason,
     string IdempotencyKey);
 
+public enum ReturnCondition
+{
+    Sellable,
+    Damaged,
+}
+
+public sealed record RestockReturnCommand(
+    TenantId TenantId,
+    Guid OrderId,
+    Guid WarehouseId,
+    Guid BinId,
+    Guid SkuId,
+    long Quantity,
+    decimal UnitCost,
+    string Currency,
+    ReturnCondition Condition,
+    string IdempotencyKey);
+
+public sealed record RestockReturnResult(bool AlreadyProcessed, bool RestockedToSellable);
+
 public sealed record InventoryBalanceSnapshot(
     TenantId TenantId,
     Guid WarehouseId,
@@ -73,5 +93,6 @@ public interface IInventoryLedger
     Task<PickCommitResult> CommitPickAsync(CommitPickCommand command, CancellationToken ct = default);
     Task ReceiveAsync(ReceiveInventoryCommand command, CancellationToken ct = default);
     Task AdjustAsync(AdjustInventoryCommand command, CancellationToken ct = default);
+    Task<RestockReturnResult> RestockReturnAsync(RestockReturnCommand command, CancellationToken ct = default);
     Task<InventoryBalanceSnapshot?> GetBalanceAsync(TenantId tenantId, Guid warehouseId, Guid skuId, CancellationToken ct = default);
 }

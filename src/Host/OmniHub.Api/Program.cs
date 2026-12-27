@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
+using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
 using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Module;
+using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Module;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
@@ -11,6 +14,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, HttpTenantContext>();
+builder.Services.AddSingleton(new ActivitySource("OmniHub.Api"));
 builder.Services.AddSignalR();
 
 builder.Services
@@ -19,7 +23,9 @@ builder.Services
     .AddControlPlaneModule()
     .AddCatalogModule()
     .AddInventoryModule()
-    .AddOrdersModule();
+    .AddOrdersModule()
+    .AddAutomationModule()
+    .AddInvoicingModule();
 
 var app = builder.Build();
 
@@ -36,6 +42,8 @@ app.MapControlPlaneEndpoints();
 app.MapCatalogEndpoints();
 app.MapInventoryEndpoints();
 app.MapOrdersEndpoints();
+app.MapAutomationEndpoints();
+app.MapInvoicingEndpoints();
 app.MapHub<OperationsHub>("/hubs/operations");
 
 app.Run();

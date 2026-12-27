@@ -75,6 +75,23 @@ public static class OrdersModule
             return TypedResults.NoContent();
         });
 
+        group.MapPost("/batch-pick-list", async (
+            BatchPickListRequest req,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+            TypedResults.Ok(await orders.GenerateBatchPickListAsync(tenant.TenantId, req.OrderIds, ct).ConfigureAwait(false)));
+
+        group.MapPost("/bulk-status", async (
+            BulkStatusRequest req,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            var updated = await orders.BulkUpdateStatusAsync(tenant.TenantId, req.OrderIds, req.TargetStatus, ct).ConfigureAwait(false);
+            return TypedResults.Ok(new { updated });
+        });
+
         return endpoints;
     }
 
@@ -89,4 +106,8 @@ public static class OrdersModule
     private sealed record CancelOrderRequest(string IdempotencyKey);
 
     private sealed record AttachShipmentRequest(string CarrierCode, string TrackingNumber);
+
+    private sealed record BatchPickListRequest(IReadOnlyList<Guid> OrderIds);
+
+    private sealed record BulkStatusRequest(IReadOnlyList<Guid> OrderIds, string TargetStatus);
 }

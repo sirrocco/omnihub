@@ -334,6 +334,84 @@ internal sealed class OrderIntakeService(
             new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)))).ToArray();
     }
 
+    public async Task<BatchPickListDto> GenerateBatchPickListAsync(
+        TenantId tenantId,
+        IReadOnlyList<Guid> orderIds,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        ArgumentNullException.ThrowIfNull(orderIds);
+        var distinctIds = orderIds.Distinct().ToArray();
+        if (distinctIds.Length == 0)
+        {
+            return new BatchPickListDto([], []);
+        }
+
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var items = (await conn.QueryAsync<BatchPickItemDto>(
+            new CommandDefinition(
+                """
+                SELECT rl.sku_id AS SkuId,
+                       SUM(rl.quantity - rl.picked_qty)::bigint AS TotalRemainingQty,
+                       COUNT(DISTINCT rl.order_id)::int AS OrderCount
+                FROM order_resolved_lines rl
+                INNER JOIN orders o
+                    ON o.tenant_id = rl.tenant_id AND o.order_id = rl.order_id
+                WHERE rl.tenant_id = @TenantId
+                  AND rl.order_id = ANY(@OrderIds)
+                  AND o.status = 'RESERVED'::order_status
+                  AND rl.picked_qty < rl.quantity
+                GROUP BY rl.sku_id
+                ORDER BY rl.sku_id ASC;
+                """,
+                new { TenantId = tenantId.Value, OrderIds = distinctIds },
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        return new BatchPickListDto(distinctIds, items);
+    }
+
+    public async Task<int> BulkUpdateStatusAsync(
+        TenantId tenantId,
+        IReadOnlyList<Guid> orderIds,
+        string targetStatus,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        ArgumentNullException.ThrowIfNull(orderIds);
+        var distinctIds = orderIds.Distinct().ToArray();
+        if (distinctIds.Length == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        return await conn.ExecuteAsync(
+            new CommandDefinition(
+                """
+                UPDATE orders
+                SET status = @Status::order_status,
+                    updated_at = @Now
+                WHERE tenant_id = @TenantId
+                  AND order_id = ANY(@OrderIds);
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OrderIds = distinctIds,
+                    Status = targetStatus.Trim().ToUpperInvariant(),
+                    Now = timeProvider.GetUtcNow(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+    }
+
     private async Task PersistResolvedLinesAsync(
         TenantId tenantId,
         Guid orderId,

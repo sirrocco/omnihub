@@ -48,6 +48,10 @@ public sealed record OrderSummaryDto(
     string? TrackingNumber,
     DateTimeOffset CreatedAt);
 
+public sealed record BatchPickItemDto(Guid SkuId, long TotalRemainingQty, int OrderCount);
+
+public sealed record BatchPickListDto(IReadOnlyList<Guid> OrderIds, IReadOnlyList<BatchPickItemDto> Items);
+
 public interface IOrderIntake
 {
     Task<IngestOrderResult> IngestAsync(IngestOrderCommand command, CancellationToken ct = default);
@@ -56,4 +60,6 @@ public interface IOrderIntake
     Task AttachShipmentAsync(TenantId tenantId, Guid orderId, string carrierCode, string trackingNumber, CancellationToken ct = default);
     Task<OrderDetailDto?> GetOrderAsync(TenantId tenantId, Guid orderId, CancellationToken ct = default);
     Task<IReadOnlyList<OrderSummaryDto>> ListOrdersAsync(TenantId tenantId, string? statusFilter = null, CancellationToken ct = default);
+    Task<BatchPickListDto> GenerateBatchPickListAsync(TenantId tenantId, IReadOnlyList<Guid> orderIds, CancellationToken ct = default);
+    Task<int> BulkUpdateStatusAsync(TenantId tenantId, IReadOnlyList<Guid> orderIds, string targetStatus, CancellationToken ct = default);
 }

@@ -1,5 +1,7 @@
 using System.Reflection;
 using NetArchTest.Rules;
+using OmniHub.Automation.Contracts;
+using OmniHub.Automation.Module;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Catalog.Module;
 using OmniHub.Connectors.Sandbox;
@@ -7,6 +9,8 @@ using OmniHub.ControlPlane.Contracts;
 using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Inventory.Module;
+using OmniHub.Invoicing.Contracts;
+using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Contracts;
 using OmniHub.Orders.Module;
 using Xunit;
@@ -20,15 +24,19 @@ public sealed class ModularMonolithBoundaryTests
 
     private static readonly Assembly[] DataPlaneContracts =
     [
+        typeof(IAutomationEngine).Assembly,
         typeof(ICatalogService).Assembly,
         typeof(IInventoryLedger).Assembly,
+        typeof(IInvoicingService).Assembly,
         typeof(IOrderIntake).Assembly,
     ];
 
     private static readonly Assembly[] DataPlaneModules =
     [
+        typeof(AutomationModule).Assembly,
         typeof(CatalogModule).Assembly,
         typeof(InventoryModule).Assembly,
+        typeof(InvoicingModule).Assembly,
         typeof(OrdersModule).Assembly,
     ];
 

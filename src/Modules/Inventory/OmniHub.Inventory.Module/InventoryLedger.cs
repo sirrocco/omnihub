@@ -661,6 +661,115 @@ internal sealed class InventoryLedger(
         await tx.CommitAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task<RestockReturnResult> RestockReturnAsync(RestockReturnCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.Quantity <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Return quantity must be positive.");
+        }
+
+        if (command.UnitCost < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Unit cost cannot be negative.");
+        }
+
+        if (string.IsNullOrWhiteSpace(command.Currency) || command.Currency.Length != 3)
+        {
+            throw new ArgumentException("Currency must be a 3-letter ISO code.", nameof(command));
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "RETURN", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new RestockReturnResult(AlreadyProcessed: true, RestockedToSellable: command.Condition == ReturnCondition.Sellable);
+        }
+
+        // Damaged returns are quarantined and never inflate sellable on-hand stock.
+        if (command.Condition == ReturnCondition.Damaged)
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new RestockReturnResult(AlreadyProcessed: false, RestockedToSellable: false);
+        }
+
+        var balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
+                VALUES (@TenantId, @WarehouseId, @SkuId, @Qty, 0, 1, @Now)
+                ON CONFLICT (tenant_id, warehouse_id, sku_id)
+                DO UPDATE SET
+                    on_hand_qty = inventory_balances.on_hand_qty + @Qty,
+                    version = inventory_balances.version + 1,
+                    updated_at = @Now
+                RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                          reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    Qty = command.Quantity,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var layerId = Guid.CreateVersion7();
+        var ledgerId = Guid.CreateVersion7();
+
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_cost_layers (
+                    layer_id, tenant_id, warehouse_id, bin_id, sku_id, batch_number, expiry_date,
+                    received_at, initial_qty, remaining_qty, unit_cost, currency, po_id, created_at
+                )
+                VALUES (
+                    @LayerId, @TenantId, @WarehouseId, @BinId, @SkuId, 'RMA', NULL,
+                    @Now, @Qty, @Qty, @UnitCost, @Currency, NULL, @Now
+                );
+
+                INSERT INTO inventory_ledger (
+                    ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                    on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                    idempotency_key, created_at
+                )
+                VALUES (
+                    @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'RETURN'::inventory_movement_type,
+                    @Qty, 0, @UnitCost, @Currency, 'RETURN', @OrderId,
+                    @IdempotencyKey, @Now
+                );
+                """,
+                new
+                {
+                    LayerId = layerId,
+                    LedgerId = ledgerId,
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.BinId,
+                    command.SkuId,
+                    Qty = command.Quantity,
+                    command.UnitCost,
+                    Currency = command.Currency.ToUpperInvariant(),
+                    command.OrderId,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await InsertStockChangedOutboxAsync(tx, command.TenantId, balance, "RETURN", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new RestockReturnResult(AlreadyProcessed: false, RestockedToSellable: true);
+    }
+
     public async Task<InventoryBalanceSnapshot?> GetBalanceAsync(
         TenantId tenantId,
         Guid warehouseId,

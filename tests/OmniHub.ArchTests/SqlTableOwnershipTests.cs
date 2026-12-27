@@ -8,6 +8,12 @@ public sealed partial class SqlTableOwnershipTests
     private static readonly IReadOnlyDictionary<string, string[]> OwnedTablesByModule =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
+            ["Automation"] =
+            [
+                "automation_custom_statuses",
+                "automation_rules",
+                "automation_execution_log",
+            ],
             ["Catalog"] =
             [
                 "catalog_skus",
@@ -21,6 +27,11 @@ public sealed partial class SqlTableOwnershipTests
                 "inventory_reservations",
                 "inventory_cost_layers",
                 "inventory_ledger",
+            ],
+            ["Invoicing"] =
+            [
+                "invoicing_counters",
+                "invoicing_invoices",
             ],
             ["Orders"] =
             [
