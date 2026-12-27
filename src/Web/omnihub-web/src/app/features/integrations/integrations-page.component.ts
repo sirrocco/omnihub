@@ -53,6 +53,14 @@ interface ChannelIntegration {
 export class IntegrationsPageComponent {
   readonly channels = signal<ChannelIntegration[]>([
     {
+      id: 'shopify',
+      name: 'Shopify Admin API (REST + Webhooks)',
+      kind: 'Webstore',
+      status: 'Ready',
+      syncLag: '< 2s (coalesced)',
+      dlqCount: 0,
+    },
+    {
       id: 'vendure',
       name: 'Vendure Webstore (GraphQL)',
       kind: 'Webstore',

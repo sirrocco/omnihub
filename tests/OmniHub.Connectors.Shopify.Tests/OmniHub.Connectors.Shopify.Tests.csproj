@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OmniHub.Connectors.Shopify.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
+    <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
+    <ProjectReference Include="..\..\src\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

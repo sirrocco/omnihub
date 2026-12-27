@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Sandbox\OmniHub.Connectors.Sandbox.csproj" />
+    <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Vendure\OmniHub.Connectors.Vendure.csproj" />
     <ProjectReference Include="..\..\src\Modules\Automation\OmniHub.Automation.Contracts\OmniHub.Automation.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Modules\Automation\OmniHub.Automation.Module\OmniHub.Automation.Module.csproj" />

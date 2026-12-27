@@ -6,6 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sandbox\OmniHub.Connectors.Sandbox.csproj" />
+    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Vendure\OmniHub.Connectors.Vendure.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
