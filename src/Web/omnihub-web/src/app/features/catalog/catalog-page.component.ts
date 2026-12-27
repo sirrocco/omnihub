@@ -17,22 +17,64 @@ import { OmniHubApiClient, SkuDto } from '../../core/omnihub-api.client';
       </header>
 
       <div class="split-layout">
-        <form class="card stack" (ngSubmit)="createSku()">
-          <h2>Add / Update SKU</h2>
-          <label class="field">
-            <span>SKU Code</span>
-            <input name="skuCode" [(ngModel)]="skuCode" placeholder="e.g. MUG-RED-01" required />
-          </label>
-          <label class="field">
-            <span>Name</span>
-            <input name="name" [(ngModel)]="name" placeholder="Ceramic Red Mug" required />
-          </label>
-          <label class="field">
-            <span>Barcode</span>
-            <input name="barcode" [(ngModel)]="barcode" placeholder="5901234567890" />
-          </label>
-          <button type="submit" class="btn primary">Save SKU</button>
-        </form>
+        <div class="stack">
+          <form class="card stack" (ngSubmit)="createSku()">
+            <h2>Add / Update SKU</h2>
+            <label class="field">
+              <span>SKU Code</span>
+              <input name="skuCode" [(ngModel)]="skuCode" placeholder="e.g. MUG-RED-01" required />
+            </label>
+            <label class="field">
+              <span>Name</span>
+              <input name="name" [(ngModel)]="name" placeholder="Ceramic Red Mug" required />
+            </label>
+            <label class="field">
+              <span>Barcode</span>
+              <input name="barcode" [(ngModel)]="barcode" placeholder="5901234567890" />
+            </label>
+            <button type="submit" class="btn primary">Save SKU</button>
+          </form>
+
+          <form class="card stack" (ngSubmit)="mapListing()">
+            <h2>Map Channel Listing</h2>
+            <div class="row">
+              <label class="field">
+                <span>Channel</span>
+                <select name="channelId" [(ngModel)]="channelId">
+                  <option value="shopify">shopify</option>
+                  <option value="vendure">vendure</option>
+                  <option value="allegro">allegro</option>
+                  <option value="sandbox-marketplace">sandbox-marketplace</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Pack Multiplier</span>
+                <input type="number" name="packMultiplier" [(ngModel)]="packMultiplier" min="1" required />
+              </label>
+            </div>
+            <label class="field">
+              <span>External SKU (from marketplace order)</span>
+              <input name="externalSku" [(ngModel)]="externalSku" placeholder="e.g. UNKNOWN-ITEM-99" required />
+            </label>
+            <label class="field">
+              <span>External Listing / Offer ID</span>
+              <input name="externalListingId" [(ngModel)]="externalListingId" placeholder="e.g. SHP-LIST-99" required />
+            </label>
+            <label class="field">
+              <span>Internal Warehouse SKU</span>
+              <select name="targetSkuId" [(ngModel)]="targetSkuId" required>
+                <option value="">Select internal SKU…</option>
+                @for (sku of skus(); track sku.skuId) {
+                  <option [value]="sku.skuId">{{ sku.skuCode }} — {{ sku.name }}</option>
+                }
+              </select>
+            </label>
+            <button type="submit" class="btn primary">Save Channel Mapping</button>
+            @if (mappingStatus()) {
+              <p class="muted">{{ mappingStatus() }}</p>
+            }
+          </form>
+        </div>
 
         <div class="card">
           <h2>SKUs ({{ skus().length }})</h2>
@@ -69,7 +111,15 @@ export class CatalogPageComponent implements OnInit {
   skuCode = '';
   name = '';
   barcode = '';
+
+  channelId = 'shopify';
+  externalSku = '';
+  externalListingId = '';
+  targetSkuId = '';
+  packMultiplier = 1;
+
   readonly skus = signal<SkuDto[]>([]);
+  readonly mappingStatus = signal('');
 
   ngOnInit(): void {
     this.refresh();
@@ -91,6 +141,29 @@ export class CatalogPageComponent implements OnInit {
         this.barcode = '';
         this.refresh();
       },
+    });
+  }
+
+  mapListing(): void {
+    if (!this.externalSku.trim() || !this.externalListingId.trim() || !this.targetSkuId) {
+      return;
+    }
+
+    this.api.upsertListing({
+      channelId: this.channelId,
+      externalListingId: this.externalListingId.trim(),
+      externalSku: this.externalSku.trim(),
+      skuId: this.targetSkuId,
+      packMultiplier: this.packMultiplier,
+      price: 0,
+      currency: 'USD',
+    }).subscribe({
+      next: (listing) => {
+        this.mappingStatus.set(`Mapped ${listing.channelId}:${listing.externalSku} (×${listing.packMultiplier}). Go to Orders and click Retry Allocation!`);
+        this.externalSku = '';
+        this.externalListingId = '';
+      },
+      error: () => this.mappingStatus.set('Failed to save channel mapping.'),
     });
   }
 

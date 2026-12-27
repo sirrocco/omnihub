@@ -130,39 +130,16 @@ internal sealed class OrderIntakeService(
 
         await tx.CommitAsync(ct).ConfigureAwait(false);
 
-        // Resolve external SKUs -> leaf SKUs (pack multipliers + 1-level bundles) through Catalog.Contracts.
-        var resolution = await catalogService.ResolveChannelLinesAsync(
+        var (status, reason) = await AllocateOrderAsync(
             command.TenantId,
+            orderId,
             command.ChannelId.Trim(),
+            command.WarehouseId,
             command.Lines.Select(l => new ExternalOrderLineInput(l.ExternalSku.Trim(), l.Quantity)).ToArray(),
+            replaceExistingResolvedLines: false,
             ct).ConfigureAwait(false);
 
-        if (resolution.HasUnmapped)
-        {
-            var reason = $"Unmapped external SKUs: {string.Join(", ", resolution.UnmappedExternalSkus)}";
-            await UpdateOrderStatusAsync(command.TenantId, orderId, "UNMAPPED", reason, ct).ConfigureAwait(false);
-            return new IngestOrderResult(orderId, "UNMAPPED", AlreadyIngested: false, reason);
-        }
-
-        await PersistResolvedLinesAsync(command.TenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
-
-        var reserveResult = await inventoryLedger.ReserveAsync(
-            new ReserveInventoryCommand(
-                command.TenantId,
-                orderId,
-                command.WarehouseId,
-                IdempotencyKey: $"order-reserve:{orderId}",
-                Lines: resolution.LeafLines.Select(l => new ReserveLineItem(l.SkuId, l.Quantity)).ToArray()),
-            ct).ConfigureAwait(false);
-
-        if (!reserveResult.Succeeded)
-        {
-            await UpdateOrderStatusAsync(command.TenantId, orderId, "BACKORDERED", reserveResult.FailureReason, ct).ConfigureAwait(false);
-            return new IngestOrderResult(orderId, "BACKORDERED", AlreadyIngested: false, reserveResult.FailureReason);
-        }
-
-        await UpdateOrderStatusAsync(command.TenantId, orderId, "RESERVED", null, ct).ConfigureAwait(false);
-        return new IngestOrderResult(orderId, "RESERVED", AlreadyIngested: false);
+        return new IngestOrderResult(orderId, status, AlreadyIngested: false, reason);
     }
 
     public async Task<RetryAllocationResult?> RetryAllocationAsync(
@@ -223,26 +200,50 @@ internal sealed class OrderIntakeService(
                     cancellationToken: ct)).ConfigureAwait(false)).ToArray();
         }
 
-        var resolution = await catalogService.ResolveChannelLinesAsync(
+        var (status, reason) = await AllocateOrderAsync(
             tenantId,
+            orderId,
             order.ChannelId,
+            order.WarehouseId,
             rawLines.Select(l => new ExternalOrderLineInput(l.ExternalSku, l.Quantity)).ToArray(),
+            replaceExistingResolvedLines: true,
             ct).ConfigureAwait(false);
+
+        return new RetryAllocationResult(orderId, status, AlreadyAllocated: false, reason);
+    }
+
+    private async Task<(string Status, string? StatusReason)> AllocateOrderAsync(
+        TenantId tenantId,
+        Guid orderId,
+        string channelId,
+        Guid warehouseId,
+        IReadOnlyList<ExternalOrderLineInput> externalLines,
+        bool replaceExistingResolvedLines,
+        CancellationToken ct)
+    {
+        var resolution = await catalogService.ResolveChannelLinesAsync(tenantId, channelId, externalLines, ct).ConfigureAwait(false);
 
         if (resolution.HasUnmapped)
         {
             var reason = $"Unmapped external SKUs: {string.Join(", ", resolution.UnmappedExternalSkus)}";
             await UpdateOrderStatusAsync(tenantId, orderId, "UNMAPPED", reason, ct).ConfigureAwait(false);
-            return new RetryAllocationResult(orderId, "UNMAPPED", AlreadyAllocated: false, reason);
+            return ("UNMAPPED", reason);
         }
 
-        await ReplaceResolvedLinesAsync(tenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
+        if (replaceExistingResolvedLines)
+        {
+            await ReplaceResolvedLinesAsync(tenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await PersistResolvedLinesAsync(tenantId, orderId, resolution.LeafLines, ct).ConfigureAwait(false);
+        }
 
         var reserveResult = await inventoryLedger.ReserveAsync(
             new ReserveInventoryCommand(
                 tenantId,
                 orderId,
-                order.WarehouseId,
+                warehouseId,
                 IdempotencyKey: $"order-reserve:{orderId}",
                 Lines: resolution.LeafLines.Select(l => new ReserveLineItem(l.SkuId, l.Quantity)).ToArray()),
             ct).ConfigureAwait(false);
@@ -250,11 +251,11 @@ internal sealed class OrderIntakeService(
         if (!reserveResult.Succeeded)
         {
             await UpdateOrderStatusAsync(tenantId, orderId, "BACKORDERED", reserveResult.FailureReason, ct).ConfigureAwait(false);
-            return new RetryAllocationResult(orderId, "BACKORDERED", AlreadyAllocated: false, reserveResult.FailureReason);
+            return ("BACKORDERED", reserveResult.FailureReason);
         }
 
         await UpdateOrderStatusAsync(tenantId, orderId, "RESERVED", null, ct).ConfigureAwait(false);
-        return new RetryAllocationResult(orderId, "RESERVED", AlreadyAllocated: false);
+        return ("RESERVED", null);
     }
 
     public async Task<CommitOrderPickResult> CommitPickLineAsync(CommitOrderPickCommand command, CancellationToken ct = default)

@@ -58,6 +58,13 @@ export interface CommitOrderPickResult {
   orderStatus: string;
 }
 
+export interface RetryAllocationResult {
+  orderId: string;
+  status: string;
+  alreadyAllocated: boolean;
+  statusReason?: string | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class OmniHubApiClient {
   private readonly http = inject(HttpClient);
@@ -117,5 +124,13 @@ export class OmniHubApiClient {
 
   attachShipment(orderId: string, body: { carrierCode: string; trackingNumber: string }): Observable<void> {
     return this.http.post<void>(`/api/orders/${orderId}/shipment`, body);
+  }
+
+  retryAllocation(orderId: string): Observable<RetryAllocationResult> {
+    return this.http.post<RetryAllocationResult>(`/api/orders/${orderId}/retry-allocation`, {});
+  }
+
+  cancelOrder(orderId: string, idempotencyKey: string): Observable<void> {
+    return this.http.post<void>(`/api/orders/${orderId}/cancel`, { idempotencyKey });
   }
 }

@@ -52,17 +52,45 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
           </table>
         </div>
 
-        <aside class="card detail-panel">
+        <aside class="card detail-panel stack">
           @if (selectedOrder(); as detail) {
             <h2>Order {{ detail.externalOrderId }}</h2>
             <p><span class="badge" [attr.data-status]="detail.status">{{ detail.status }}</span></p>
             @if (detail.statusReason) {
-              <p class="alert">{{ detail.statusReason }}</p>
+              <p class="alert warning">{{ detail.statusReason }}</p>
             }
+
+            <div class="actions">
+              @if (detail.status === 'UNMAPPED' || detail.status === 'BACKORDERED') {
+                <button
+                  type="button"
+                  class="btn primary"
+                  [disabled]="busy()"
+                  (click)="retryAllocation(detail.orderId)">
+                  Retry Allocation
+                </button>
+              }
+              @if (detail.status === 'RESERVED') {
+                <button
+                  type="button"
+                  class="btn secondary"
+                  [disabled]="busy()"
+                  (click)="cancelOrder(detail.orderId)">
+                  Cancel &amp; Release Stock
+                </button>
+              }
+            </div>
+
+            @if (actionMessage()) {
+              <p class="muted">{{ actionMessage() }}</p>
+            }
+
             <h3>Resolved Fulfillment Lines</h3>
             <ul>
               @for (line of detail.resolvedLines; track line.skuId) {
                 <li><code>{{ line.skuId }}</code> — Picked {{ line.pickedQty }} / {{ line.quantity }}</li>
+              } @empty {
+                <li class="muted">No resolved leaf SKUs yet. Map missing SKUs in Catalog, then click Retry Allocation.</li>
               }
             </ul>
           } @else {
@@ -80,6 +108,8 @@ export class OrdersPageComponent implements OnInit {
   readonly selectedStatus = signal('ALL');
   readonly orders = signal<OrderSummaryDto[]>([]);
   readonly selectedOrder = signal<OrderDetailDto | null>(null);
+  readonly busy = signal(false);
+  readonly actionMessage = signal('');
 
   ngOnInit(): void {
     this.loadOrders();
@@ -91,9 +121,48 @@ export class OrdersPageComponent implements OnInit {
   }
 
   openOrder(orderId: string): void {
+    this.actionMessage.set('');
     this.api.getOrder(orderId).subscribe({
       next: (detail) => this.selectedOrder.set(detail),
       error: () => this.selectedOrder.set(null),
+    });
+  }
+
+  retryAllocation(orderId: string): void {
+    this.busy.set(true);
+    this.actionMessage.set('');
+    this.api.retryAllocation(orderId).subscribe({
+      next: (res) => {
+        this.busy.set(false);
+        this.actionMessage.set(
+          res.status === 'RESERVED'
+            ? 'Stock allocated! Order is now RESERVED.'
+            : `Allocation checked: still ${res.status}${res.statusReason ? ` (${res.statusReason})` : ''}.`
+        );
+        this.loadOrders();
+        this.openOrder(orderId);
+      },
+      error: () => {
+        this.busy.set(false);
+        this.actionMessage.set('Failed to retry allocation.');
+      },
+    });
+  }
+
+  cancelOrder(orderId: string): void {
+    this.busy.set(true);
+    this.actionMessage.set('');
+    this.api.cancelOrder(orderId, `ui-cancel-${orderId}`).subscribe({
+      next: () => {
+        this.busy.set(false);
+        this.actionMessage.set('Order cancelled and reserved stock released.');
+        this.loadOrders();
+        this.openOrder(orderId);
+      },
+      error: () => {
+        this.busy.set(false);
+        this.actionMessage.set('Failed to cancel order.');
+      },
     });
   }
 
