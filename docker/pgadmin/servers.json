@@ -1,0 +1,13 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "OmniHub PostgreSQL 16 (Local)",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "omnihub",
+      "Username": "omnihub",
+      "SSLMode": "prefer"
+    }
+  }
+}

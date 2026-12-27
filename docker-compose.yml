@@ -46,6 +46,22 @@ services:
     environment:
       DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
 
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: omnihub-pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5050:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: "admin@omnihub.local"
+      PGADMIN_DEFAULT_PASSWORD: "omnihub_dev"
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+    volumes:
+      - ./docker/pgadmin/servers.json:/pgadmin4/servers.json:ro
+
   # Optional Phase 5 live webstore demo: `podman compose --profile demo up --build` (or `docker compose --profile demo up --build`)
   vendure:
     build:
