@@ -1,0 +1,826 @@
+using System.Data.Common;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Dapper;
+using OmniHub.Inventory.Contracts;
+using OmniHub.Platform.Abstractions;
+using OmniHub.Platform.Data;
+
+namespace OmniHub.Inventory.Module;
+
+internal sealed record StockChangedEventPayload(
+    Guid TenantId,
+    Guid WarehouseId,
+    Guid SkuId,
+    long OnHandQty,
+    long ReservedQty,
+    long AvailableQty,
+    long Version,
+    string MovementType);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(StockChangedEventPayload))]
+internal sealed partial class InventoryJsonContext : JsonSerializerContext;
+
+internal sealed class InventoryLedger(
+    ITenantDbRouter dbRouter,
+    TimeProvider timeProvider) : IInventoryLedger
+{
+    private static readonly TimeSpan IdempotencyTtl = TimeSpan.FromDays(30);
+
+    public async Task ReceiveAsync(ReceiveInventoryCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.Quantity <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Receive quantity must be positive.");
+        }
+
+        if (command.UnitCost < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Unit cost cannot be negative.");
+        }
+
+        if (string.IsNullOrWhiteSpace(command.Currency) || command.Currency.Length != 3)
+        {
+            throw new ArgumentException("Currency must be a 3-letter ISO code.", nameof(command));
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "RECEIVE", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
+                VALUES (@TenantId, @WarehouseId, @SkuId, @Qty, 0, 1, @Now)
+                ON CONFLICT (tenant_id, warehouse_id, sku_id)
+                DO UPDATE SET
+                    on_hand_qty = inventory_balances.on_hand_qty + @Qty,
+                    version = inventory_balances.version + 1,
+                    updated_at = @Now
+                RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                          reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    Qty = command.Quantity,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var layerId = Guid.CreateVersion7();
+        var ledgerId = Guid.CreateVersion7();
+
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_cost_layers (
+                    layer_id, tenant_id, warehouse_id, bin_id, sku_id, batch_number, expiry_date,
+                    received_at, initial_qty, remaining_qty, unit_cost, currency, po_id, created_at
+                )
+                VALUES (
+                    @LayerId, @TenantId, @WarehouseId, @BinId, @SkuId, @BatchNumber, @ExpiryDate,
+                    @Now, @Qty, @Qty, @UnitCost, @Currency, @PurchaseOrderId, @Now
+                );
+
+                INSERT INTO inventory_ledger (
+                    ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                    on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                    idempotency_key, created_at
+                )
+                VALUES (
+                    @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'RECEIVE'::inventory_movement_type,
+                    @Qty, 0, @UnitCost, @Currency, 'RECEIPT', @ReferenceId,
+                    @IdempotencyKey, @Now
+                );
+                """,
+                new
+                {
+                    LayerId = layerId,
+                    LedgerId = ledgerId,
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.BinId,
+                    command.SkuId,
+                    command.BatchNumber,
+                    ExpiryDate = command.ExpiryDate?.ToDateTime(TimeOnly.MinValue),
+                    Qty = command.Quantity,
+                    command.UnitCost,
+                    Currency = command.Currency.ToUpperInvariant(),
+                    command.PurchaseOrderId,
+                    ReferenceId = command.PurchaseOrderId ?? layerId,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await InsertStockChangedOutboxAsync(tx, command.TenantId, balance, "RECEIVE", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<ReservationResult> ReserveAsync(ReserveInventoryCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.Lines.Count == 0)
+        {
+            throw new ArgumentException("At least one reservation line is required.", nameof(command));
+        }
+
+        // Collapse duplicate SKUs and sort deterministically by SkuId ASC to uphold the global lock hierarchy.
+        var sortedLines = command.Lines
+            .GroupBy(l => l.SkuId)
+            .Select(g => new ReserveLineItem(g.Key, g.Sum(x => x.Quantity)))
+            .OrderBy(l => l.SkuId)
+            .ToArray();
+
+        if (sortedLines.Any(l => l.Quantity <= 0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "All reservation line quantities must be positive.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "RESERVE", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReservationResult(true);
+        }
+
+        var skuIds = sortedLines.Select(l => l.SkuId).ToArray();
+
+        // Global lock hierarchy Step 2: lock inventory_balances in (warehouse_id ASC, sku_id ASC) order.
+        var lockedBalances = (await tx.Connection.QueryAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId
+                  AND warehouse_id = @WarehouseId
+                  AND sku_id = ANY(@SkuIds)
+                ORDER BY warehouse_id ASC, sku_id ASC
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.WarehouseId, SkuIds = skuIds },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToDictionary(b => b.SkuId);
+
+        foreach (var line in sortedLines)
+        {
+            if (!lockedBalances.TryGetValue(line.SkuId, out var current) || current.AvailableQty < line.Quantity)
+            {
+                await tx.RollbackAsync(ct).ConfigureAwait(false);
+                return new ReservationResult(false, $"Insufficient available stock for SKU {line.SkuId}.");
+            }
+        }
+
+        var quantities = sortedLines.Select(l => l.Quantity).ToArray();
+        var ledgerIds = sortedLines.Select(_ => Guid.CreateVersion7()).ToArray();
+
+        var updatedBalances = (await tx.Connection.QueryAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                WITH req AS (
+                    SELECT sku_id, qty, ledger_id
+                    FROM unnest(@SkuIds::uuid[], @Quantities::bigint[], @LedgerIds::uuid[])
+                        AS t(sku_id, qty, ledger_id)
+                ),
+                upd_bal AS (
+                    UPDATE inventory_balances b
+                    SET reserved_qty = b.reserved_qty + req.qty,
+                        version = b.version + 1,
+                        updated_at = @Now
+                    FROM req
+                    WHERE b.tenant_id = @TenantId
+                      AND b.warehouse_id = @WarehouseId
+                      AND b.sku_id = req.sku_id
+                    RETURNING b.warehouse_id, b.sku_id, b.on_hand_qty, b.reserved_qty, b.available_qty, b.version
+                ),
+                ins_res AS (
+                    INSERT INTO inventory_reservations (
+                        tenant_id, order_id, warehouse_id, sku_id, reserved_qty, fulfilled_qty, status, created_at, updated_at
+                    )
+                    SELECT @TenantId, @OrderId, @WarehouseId, req.sku_id, req.qty, 0, 'ACTIVE'::reservation_status, @Now, @Now
+                    FROM req
+                ),
+                ins_led AS (
+                    INSERT INTO inventory_ledger (
+                        ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                        on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                        idempotency_key, created_at
+                    )
+                    SELECT req.ledger_id, @TenantId, @WarehouseId, NULL, req.sku_id, NULL, 'RESERVE'::inventory_movement_type,
+                           0, req.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                    FROM req
+                )
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM upd_bal;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.OrderId,
+                    command.WarehouseId,
+                    SkuIds = skuIds,
+                    Quantities = quantities,
+                    LedgerIds = ledgerIds,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        await InsertStockChangedOutboxBatchAsync(tx, command.TenantId, updatedBalances, "RESERVE", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new ReservationResult(true);
+    }
+
+    public async Task<ReleaseResult> ReleaseAsync(ReleaseReservationCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "RELEASE", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReleaseResult(AlreadyReleased: true);
+        }
+
+        // Identify candidate balance keys first (non-locking) so we lock inventory_balances BEFORE inventory_reservations.
+        var targetKeys = (await tx.Connection.QueryAsync<BalanceKeyRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId
+                FROM inventory_reservations
+                WHERE tenant_id = @TenantId
+                  AND order_id = @OrderId
+                  AND status = 'ACTIVE'::reservation_status
+                ORDER BY warehouse_id ASC, sku_id ASC;
+                """,
+                new { TenantId = command.TenantId.Value, command.OrderId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        if (targetKeys.Length == 0)
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReleaseResult(AlreadyReleased: true);
+        }
+
+        // Global lock hierarchy Step 2: lock parent inventory_balances in (warehouse_id ASC, sku_id ASC) order.
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                SELECT 1
+                FROM inventory_balances b
+                INNER JOIN unnest(@WarehouseIds::uuid[], @SkuIds::uuid[]) AS k(warehouse_id, sku_id)
+                    ON b.warehouse_id = k.warehouse_id AND b.sku_id = k.sku_id
+                WHERE b.tenant_id = @TenantId
+                ORDER BY b.warehouse_id ASC, b.sku_id ASC
+                FOR UPDATE;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    WarehouseIds = targetKeys.Select(k => k.WarehouseId).ToArray(),
+                    SkuIds = targetKeys.Select(k => k.SkuId).ToArray(),
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        // Global lock hierarchy Step 3: lock active reservations and compute remaining unfulfilled quantity.
+        var activeReservations = (await tx.Connection.QueryAsync<ActiveReservationRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId,
+                       (reserved_qty - fulfilled_qty) AS UnfulfilledQty
+                FROM inventory_reservations
+                WHERE tenant_id = @TenantId
+                  AND order_id = @OrderId
+                  AND status = 'ACTIVE'::reservation_status
+                ORDER BY warehouse_id ASC, sku_id ASC
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.OrderId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        if (activeReservations.Length == 0)
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReleaseResult(AlreadyReleased: true);
+        }
+
+        var warehouseIds = activeReservations.Select(r => r.WarehouseId).ToArray();
+        var skuIds = activeReservations.Select(r => r.SkuId).ToArray();
+        var releaseQtys = activeReservations.Select(r => r.UnfulfilledQty).ToArray();
+        var ledgerIds = activeReservations.Select(_ => Guid.CreateVersion7()).ToArray();
+
+        var updatedBalances = (await tx.Connection.QueryAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                WITH rel AS (
+                    SELECT warehouse_id, sku_id, qty, ledger_id
+                    FROM unnest(@WarehouseIds::uuid[], @SkuIds::uuid[], @ReleaseQtys::bigint[], @LedgerIds::uuid[])
+                        AS t(warehouse_id, sku_id, qty, ledger_id)
+                ),
+                upd_res AS (
+                    UPDATE inventory_reservations r
+                    SET status = 'RELEASED'::reservation_status,
+                        updated_at = @Now
+                    FROM rel
+                    WHERE r.tenant_id = @TenantId
+                      AND r.order_id = @OrderId
+                      AND r.warehouse_id = rel.warehouse_id
+                      AND r.sku_id = rel.sku_id
+                ),
+                upd_bal AS (
+                    UPDATE inventory_balances b
+                    SET reserved_qty = b.reserved_qty - rel.qty,
+                        version = b.version + 1,
+                        updated_at = @Now
+                    FROM rel
+                    WHERE b.tenant_id = @TenantId
+                      AND b.warehouse_id = rel.warehouse_id
+                      AND b.sku_id = rel.sku_id
+                      AND rel.qty > 0
+                    RETURNING b.warehouse_id, b.sku_id, b.on_hand_qty, b.reserved_qty, b.available_qty, b.version
+                ),
+                ins_led AS (
+                    INSERT INTO inventory_ledger (
+                        ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                        on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                        idempotency_key, created_at
+                    )
+                    SELECT rel.ledger_id, @TenantId, rel.warehouse_id, NULL, rel.sku_id, NULL, 'RELEASE'::inventory_movement_type,
+                           0, -rel.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                    FROM rel
+                    WHERE rel.qty > 0
+                )
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM upd_bal;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.OrderId,
+                    WarehouseIds = warehouseIds,
+                    SkuIds = skuIds,
+                    ReleaseQtys = releaseQtys,
+                    LedgerIds = ledgerIds,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        if (updatedBalances.Length > 0)
+        {
+            await InsertStockChangedOutboxBatchAsync(tx, command.TenantId, updatedBalances, "RELEASE", now, ct).ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new ReleaseResult(AlreadyReleased: false);
+    }
+
+    public async Task<PickCommitResult> CommitPickAsync(CommitPickCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.Quantity <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Pick quantity must be positive.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "PICK_COMMIT", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new PickCommitResult(AlreadyCommitted: true);
+        }
+
+        // Global lock hierarchy Step 2: lock inventory_balances first.
+        var balance = await tx.Connection.QuerySingleOrDefaultAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId
+                  AND warehouse_id = @WarehouseId
+                  AND sku_id = @SkuId
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.WarehouseId, command.SkuId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"No inventory balance found for SKU {command.SkuId} in warehouse {command.WarehouseId}.");
+
+        // Global lock hierarchy Step 3: lock inventory_reservations.
+        var reservation = await tx.Connection.QuerySingleOrDefaultAsync<ReservationRow>(
+            new CommandDefinition(
+                """
+                SELECT reserved_qty AS ReservedQty, fulfilled_qty AS FulfilledQty, status::text AS Status
+                FROM inventory_reservations
+                WHERE tenant_id = @TenantId
+                  AND order_id = @OrderId
+                  AND warehouse_id = @WarehouseId
+                  AND sku_id = @SkuId
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.OrderId, command.WarehouseId, command.SkuId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"No reservation found for order {command.OrderId} and SKU {command.SkuId}.");
+
+        if (!string.Equals(reservation.Status, "ACTIVE", StringComparison.Ordinal) ||
+            reservation.ReservedQty - reservation.FulfilledQty < command.Quantity)
+        {
+            throw new InvalidOperationException(
+                $"Reservation for order {command.OrderId} / SKU {command.SkuId} cannot fulfill pick quantity {command.Quantity}.");
+        }
+
+        // Global lock hierarchy Step 4: lock active cost layers in deterministic FIFO or FEFO order.
+        var layerOrderSql = command.UseFefo
+            ? "ORDER BY expiry_date ASC NULLS LAST, received_at ASC, layer_id ASC"
+            : "ORDER BY received_at ASC, layer_id ASC";
+
+        var layers = (await tx.Connection.QueryAsync<CostLayerRow>(
+            new CommandDefinition(
+                $"""
+                SELECT layer_id AS LayerId, remaining_qty AS RemainingQty, unit_cost AS UnitCost, currency AS Currency
+                FROM inventory_cost_layers
+                WHERE tenant_id = @TenantId
+                  AND warehouse_id = @WarehouseId
+                  AND bin_id = @BinId
+                  AND sku_id = @SkuId
+                  AND remaining_qty > 0
+                {layerOrderSql}
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.WarehouseId, command.BinId, command.SkuId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        var remainingToPick = command.Quantity;
+        var consumed = new List<(Guid LayerId, long Qty, decimal UnitCost, string Currency)>();
+
+        foreach (var layer in layers)
+        {
+            if (remainingToPick == 0)
+            {
+                break;
+            }
+
+            var take = Math.Min(remainingToPick, layer.RemainingQty);
+            consumed.Add((layer.LayerId, take, layer.UnitCost, layer.Currency));
+            remainingToPick -= take;
+        }
+
+        if (remainingToPick > 0)
+        {
+            throw new InvalidOperationException(
+                $"Insufficient physical cost layers in bin {command.BinId} for SKU {command.SkuId}; short by {remainingToPick}.");
+        }
+
+        var updatedBalance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                WITH consumed AS (
+                    SELECT layer_id, qty, unit_cost, currency, ledger_id
+                    FROM unnest(@LayerIds::uuid[], @TakeQtys::bigint[], @UnitCosts::numeric[], @Currencies::char(3)[], @LedgerIds::uuid[])
+                        AS t(layer_id, qty, unit_cost, currency, ledger_id)
+                ),
+                upd_layers AS (
+                    UPDATE inventory_cost_layers cl
+                    SET remaining_qty = cl.remaining_qty - c.qty
+                    FROM consumed c
+                    WHERE cl.layer_id = c.layer_id
+                      AND cl.tenant_id = @TenantId
+                ),
+                upd_res AS (
+                    UPDATE inventory_reservations
+                    SET fulfilled_qty = fulfilled_qty + @TotalQty,
+                        status = CASE
+                            WHEN fulfilled_qty + @TotalQty = reserved_qty THEN 'FULFILLED'::reservation_status
+                            ELSE status
+                        END,
+                        updated_at = @Now
+                    WHERE tenant_id = @TenantId
+                      AND order_id = @OrderId
+                      AND warehouse_id = @WarehouseId
+                      AND sku_id = @SkuId
+                ),
+                upd_bal AS (
+                    UPDATE inventory_balances
+                    SET on_hand_qty = on_hand_qty - @TotalQty,
+                        reserved_qty = reserved_qty - @TotalQty,
+                        version = version + 1,
+                        updated_at = @Now
+                    WHERE tenant_id = @TenantId
+                      AND warehouse_id = @WarehouseId
+                      AND sku_id = @SkuId
+                    RETURNING warehouse_id, sku_id, on_hand_qty, reserved_qty, available_qty, version
+                ),
+                ins_led AS (
+                    INSERT INTO inventory_ledger (
+                        ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                        on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                        idempotency_key, created_at
+                    )
+                    SELECT c.ledger_id, @TenantId, @WarehouseId, @BinId, @SkuId, c.layer_id, 'PICK_COMMIT'::inventory_movement_type,
+                           -c.qty, -c.qty, c.unit_cost, c.currency, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                    FROM consumed c
+                )
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM upd_bal;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.OrderId,
+                    command.WarehouseId,
+                    command.BinId,
+                    command.SkuId,
+                    TotalQty = command.Quantity,
+                    LayerIds = consumed.Select(c => c.LayerId).ToArray(),
+                    TakeQtys = consumed.Select(c => c.Qty).ToArray(),
+                    UnitCosts = consumed.Select(c => c.UnitCost).ToArray(),
+                    Currencies = consumed.Select(c => c.Currency).ToArray(),
+                    LedgerIds = consumed.Select(_ => Guid.CreateVersion7()).ToArray(),
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await InsertStockChangedOutboxAsync(tx, command.TenantId, updatedBalance, "PICK_COMMIT", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return new PickCommitResult(AlreadyCommitted: false);
+    }
+
+    public async Task AdjustAsync(AdjustInventoryCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.DeltaQuantity == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "Adjustment delta cannot be zero.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "ADJUST", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
+                VALUES (@TenantId, @WarehouseId, @SkuId, @Delta, 0, 1, @Now)
+                ON CONFLICT (tenant_id, warehouse_id, sku_id)
+                DO UPDATE SET
+                    on_hand_qty = inventory_balances.on_hand_qty + @Delta,
+                    version = inventory_balances.version + 1,
+                    updated_at = @Now
+                RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                          reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    Delta = command.DeltaQuantity,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var ledgerId = Guid.CreateVersion7();
+
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_ledger (
+                    ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
+                    on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
+                    idempotency_key, created_at
+                )
+                VALUES (
+                    @LedgerId, @TenantId, @WarehouseId, NULL, @SkuId, NULL, 'ADJUST'::inventory_movement_type,
+                    @Delta, 0, NULL, NULL, 'ADJUSTMENT', @LedgerId,
+                    @IdempotencyKey, @Now
+                );
+                """,
+                new
+                {
+                    LedgerId = ledgerId,
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    Delta = command.DeltaQuantity,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await InsertStockChangedOutboxAsync(tx, command.TenantId, balance, "ADJUST", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<InventoryBalanceSnapshot?> GetBalanceAsync(
+        TenantId tenantId,
+        Guid warehouseId,
+        Guid skuId,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        await using DbConnection conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+
+        var row = await conn.QuerySingleOrDefaultAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                       reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId
+                  AND warehouse_id = @WarehouseId
+                  AND sku_id = @SkuId;
+                """,
+                new { TenantId = tenantId.Value, WarehouseId = warehouseId, SkuId = skuId },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return row is null
+            ? null
+            : new InventoryBalanceSnapshot(
+                tenantId,
+                row.WarehouseId,
+                row.SkuId,
+                row.OnHandQty,
+                row.ReservedQty,
+                row.AvailableQty,
+                row.Version);
+    }
+
+    private static async Task<bool> TryClaimIdempotencyKeyAsync(
+        ITenantDbTransaction tx,
+        TenantId tenantId,
+        string operationType,
+        string idempotencyKey,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var claimed = await tx.Connection.QuerySingleOrDefaultAsync<int?>(
+            new CommandDefinition(
+                """
+                INSERT INTO idempotency_keys (tenant_id, operation_type, idempotency_key, response_payload, created_at, expires_at)
+                VALUES (@TenantId, @OperationType, @IdempotencyKey, '{}'::jsonb, @Now, @ExpiresAt)
+                ON CONFLICT (tenant_id, operation_type, idempotency_key) DO NOTHING
+                RETURNING 1;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    OperationType = operationType,
+                    IdempotencyKey = idempotencyKey,
+                    Now = now,
+                    ExpiresAt = now.Add(IdempotencyTtl),
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return claimed == 1;
+    }
+
+    private static Task<int> InsertStockChangedOutboxAsync(
+        ITenantDbTransaction tx,
+        TenantId tenantId,
+        BalanceRow balance,
+        string movementType,
+        DateTimeOffset now,
+        CancellationToken ct) =>
+        InsertStockChangedOutboxBatchAsync(tx, tenantId, [balance], movementType, now, ct);
+
+    private static Task<int> InsertStockChangedOutboxBatchAsync(
+        ITenantDbTransaction tx,
+        TenantId tenantId,
+        IReadOnlyList<BalanceRow> balances,
+        string movementType,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var eventIds = new Guid[balances.Count];
+        var aggregateIds = new Guid[balances.Count];
+        var coalesceKeys = new string[balances.Count];
+        var payloads = new string[balances.Count];
+
+        for (var i = 0; i < balances.Count; i++)
+        {
+            var b = balances[i];
+            eventIds[i] = Guid.CreateVersion7();
+            aggregateIds[i] = b.SkuId;
+            coalesceKeys[i] = $"stock:{tenantId}:{b.WarehouseId}:{b.SkuId}";
+            payloads[i] = JsonSerializer.Serialize(
+                new StockChangedEventPayload(
+                    tenantId.Value,
+                    b.WarehouseId,
+                    b.SkuId,
+                    b.OnHandQty,
+                    b.ReservedQty,
+                    b.AvailableQty,
+                    b.Version,
+                    movementType),
+                InventoryJsonContext.Default.StockChangedEventPayload);
+        }
+
+        return tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO outbox_events (
+                    event_id, tenant_id, aggregate_type, aggregate_id, event_type,
+                    schema_version, coalesce_key, payload, created_at
+                )
+                SELECT e.event_id, @TenantId, 'InventoryBalance', e.aggregate_id, 'StockChanged',
+                       1, e.coalesce_key, e.payload::jsonb, @Now
+                FROM unnest(@EventIds::uuid[], @AggregateIds::uuid[], @CoalesceKeys::text[], @Payloads::text[])
+                    AS e(event_id, aggregate_id, coalesce_key, payload);
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    EventIds = eventIds,
+                    AggregateIds = aggregateIds,
+                    CoalesceKeys = coalesceKeys,
+                    Payloads = payloads,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct));
+    }
+
+    private static void ValidateTenantAndKey(TenantId tenantId, string idempotencyKey)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            throw new ArgumentException("IdempotencyKey is required.", nameof(idempotencyKey));
+        }
+    }
+
+    private sealed record BalanceRow(
+        Guid WarehouseId,
+        Guid SkuId,
+        long OnHandQty,
+        long ReservedQty,
+        long AvailableQty,
+        long Version);
+
+    private sealed record BalanceKeyRow(Guid WarehouseId, Guid SkuId);
+
+    private sealed record ActiveReservationRow(Guid WarehouseId, Guid SkuId, long UnfulfilledQty);
+
+    private sealed record ReservationRow(long ReservedQty, long FulfilledQty, string Status);
+
+    private sealed record CostLayerRow(Guid LayerId, long RemainingQty, decimal UnitCost, string Currency);
+}

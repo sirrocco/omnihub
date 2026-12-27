@@ -16,4 +16,8 @@
   <ItemGroup>
     <PackageReference Include="Dapper" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Migrations\*.sql" />
+  </ItemGroup>
 </Project>

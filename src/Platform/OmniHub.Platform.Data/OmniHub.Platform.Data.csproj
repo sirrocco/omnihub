@@ -8,7 +8,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Npgsql" PrivateAssets="all" />
+    <!-- Hide Npgsql and DbUp from downstream compile surfaces while flowing runtime DLLs to hosts. -->
+    <PackageReference Include="Npgsql" PrivateAssets="compile" />
+    <PackageReference Include="dbup-postgresql" PrivateAssets="compile" />
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
   </ItemGroup>
 </Project>

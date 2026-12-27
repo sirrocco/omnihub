@@ -27,7 +27,8 @@ public sealed record CommitPickCommand(
     Guid BinId,
     Guid SkuId,
     long Quantity,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    bool UseFefo = false);
 
 public sealed record PickCommitResult(bool AlreadyCommitted);
 
@@ -39,7 +40,10 @@ public sealed record ReceiveInventoryCommand(
     long Quantity,
     decimal UnitCost,
     string Currency,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    string? BatchNumber = null,
+    DateOnly? ExpiryDate = null,
+    Guid? PurchaseOrderId = null);
 
 public sealed record AdjustInventoryCommand(
     TenantId TenantId,
@@ -48,6 +52,15 @@ public sealed record AdjustInventoryCommand(
     long DeltaQuantity,
     string Reason,
     string IdempotencyKey);
+
+public sealed record InventoryBalanceSnapshot(
+    TenantId TenantId,
+    Guid WarehouseId,
+    Guid SkuId,
+    long OnHandQty,
+    long ReservedQty,
+    long AvailableQty,
+    long Version);
 
 /// <summary>
 /// Deep module facade for all inventory mutations (ADR-002).
@@ -60,4 +73,5 @@ public interface IInventoryLedger
     Task<PickCommitResult> CommitPickAsync(CommitPickCommand command, CancellationToken ct = default);
     Task ReceiveAsync(ReceiveInventoryCommand command, CancellationToken ct = default);
     Task AdjustAsync(AdjustInventoryCommand command, CancellationToken ct = default);
+    Task<InventoryBalanceSnapshot?> GetBalanceAsync(TenantId tenantId, Guid warehouseId, Guid skuId, CancellationToken ct = default);
 }

@@ -139,6 +139,7 @@ public static class PlatformDataRegistration
         services.AddSingleton<ITenantCellResolver, StaticSingleCellResolver>();
         services.AddSingleton<ITenantStorageRouter, DefaultTenantStorageRouter>();
         services.AddSingleton<ITenantDbRouter, TenantDbRouter>();
+        services.AddSingleton<IDatabaseMigrator, DbUpDatabaseMigrator>();
         return services;
     }
 }
