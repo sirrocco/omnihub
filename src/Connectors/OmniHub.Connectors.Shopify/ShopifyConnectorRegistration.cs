@@ -36,7 +36,34 @@ public static class ShopifyConnectorRegistration
         services.AddScoped<IOrderProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddScoped<IListingPublisher>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddScoped<IListingCatalogProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
+        services.AddSingleton<IChannelDescriptor, ShopifyChannelDescriptor>();
 
         return services;
     }
+}
+
+internal sealed class ShopifyChannelDescriptor : IChannelDescriptor
+{
+    public string ChannelId => ShopifyMapper.Channel;
+    public string DisplayName => "Shopify Admin API (REST + Webhooks)";
+    public string Kind => "Webstore";
+    public bool SupportsListingSync => true;
+
+    public IReadOnlyList<ChannelFieldDescriptor> ConfigFields { get; } =
+    [
+        new("baseUrl", "Store URL", ChannelFieldKind.Url, Required: true,
+            Placeholder: "https://your-store.myshopify.com",
+            HelpText: "Your Shopify store base URL."),
+        new("accessToken", "Admin API Access Token", ChannelFieldKind.Secret, Required: true,
+            Placeholder: "shpat_...",
+            HelpText: "Read-only scopes (read_orders, read_products) are enough for Shadow Mode."),
+        new("webhookSecret", "Webhook Signing Secret", ChannelFieldKind.Secret, Required: false,
+            Placeholder: "shpss_...",
+            HelpText: "Used to verify X-Shopify-Hmac-Sha256 on inbound webhooks."),
+        new("locationId", "Inventory Location ID", ChannelFieldKind.Number, Required: false,
+            Placeholder: "e.g. 68492019283",
+            HelpText: "Required only in Live Mode when pushing stock back to Shopify."),
+        new("currency", "Store Currency", ChannelFieldKind.Select, Required: false,
+            Options: ["USD", "EUR", "GBP", "RON", "PLN"]),
+    ];
 }

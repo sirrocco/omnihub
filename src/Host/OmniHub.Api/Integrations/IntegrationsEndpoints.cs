@@ -13,6 +13,106 @@ internal static class IntegrationsEndpoints
     {
         var group = endpoints.MapGroup("/api/integrations").WithTags("Integrations");
 
+        group.MapGet("/channels", (IEnumerable<IChannelDescriptor> descriptors) =>
+        {
+            var result = descriptors
+                .OrderBy(d => d.ChannelId, StringComparer.Ordinal)
+                .Select(d => new ChannelDescriptorDto(
+                    d.ChannelId,
+                    d.DisplayName,
+                    d.Kind,
+                    d.SupportsListingSync,
+                    d.ConfigFields.Select(f => new ChannelFieldDescriptorDto(
+                        f.Key,
+                        f.Label,
+                        f.Kind.ToString().ToLowerInvariant(),
+                        f.Required,
+                        f.Placeholder,
+                        f.HelpText,
+                        f.Options)).ToArray()))
+                .ToArray();
+
+            return TypedResults.Ok(result);
+        });
+
+        group.MapGet("/accounts", async (ITenantContext tenant, IChannelAccountStore store, CancellationToken ct) =>
+            TypedResults.Ok(await store.ListAccountsAsync(tenant.TenantId, ct).ConfigureAwait(false)));
+
+        group.MapPut("/accounts/{channelId}/{accountId}", async (
+            string channelId,
+            string accountId,
+            SaveChannelAccountRequest req,
+            ITenantContext tenant,
+            IEnumerable<IChannelDescriptor> descriptors,
+            IChannelAccountStore store,
+            CancellationToken ct) =>
+        {
+            var descriptor = descriptors.FirstOrDefault(d =>
+                string.Equals(d.ChannelId, channelId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (descriptor is null)
+            {
+                return Results.NotFound(new { error = $"Unknown channel '{channelId}'." });
+            }
+
+            var fields = req.Fields ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var secrets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string? baseUrl = null;
+
+            // Split submitted values strictly by the connector's declared field schema so secrets are always encrypted.
+            foreach (var field in descriptor.ConfigFields)
+            {
+                if (!fields.TryGetValue(field.Key, out var value) || string.IsNullOrWhiteSpace(value))
+                {
+                    continue;
+                }
+
+                if (string.Equals(field.Key, "baseUrl", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseUrl = value.Trim();
+                }
+                else if (field.Kind == ChannelFieldKind.Secret)
+                {
+                    secrets[field.Key] = value.Trim();
+                }
+                else
+                {
+                    settings[field.Key] = value.Trim();
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                return Results.BadRequest(new { error = "Store / API URL (baseUrl) is required." });
+            }
+
+            var saved = await store.UpsertAccountAsync(
+                new UpsertChannelAccountCommand(
+                    tenant.TenantId,
+                    descriptor.ChannelId,
+                    accountId,
+                    string.IsNullOrWhiteSpace(req.DisplayName) ? accountId : req.DisplayName,
+                    baseUrl,
+                    settings,
+                    secrets,
+                    req.Enabled ?? true),
+                ct).ConfigureAwait(false);
+
+            return Results.Ok(saved);
+        });
+
+        group.MapDelete("/accounts/{channelId}/{accountId}", async (
+            string channelId,
+            string accountId,
+            ITenantContext tenant,
+            IChannelAccountStore store,
+            CancellationToken ct) =>
+        {
+            var deleted = await store.DeleteAccountAsync(tenant.TenantId, channelId, accountId, ct).ConfigureAwait(false);
+            return deleted ? Results.NoContent() : Results.NotFound();
+        });
+
         group.MapPost("/{channelId}/sync-listings", async (
             string channelId,
             SyncListingsRequest? req,
@@ -93,6 +193,27 @@ internal static class IntegrationsEndpoints
         return endpoints;
     }
 
+    internal sealed record ChannelFieldDescriptorDto(
+        string Key,
+        string Label,
+        string Kind,
+        bool Required,
+        string? Placeholder,
+        string? HelpText,
+        IReadOnlyList<string>? Options);
+
+    internal sealed record ChannelDescriptorDto(
+        string ChannelId,
+        string DisplayName,
+        string Kind,
+        bool SupportsListingSync,
+        IReadOnlyList<ChannelFieldDescriptorDto> ConfigFields);
+
+    internal sealed record SaveChannelAccountRequest(
+        string? DisplayName,
+        Dictionary<string, string>? Fields,
+        bool? Enabled = true);
+
     internal sealed record SyncListingsRequest(
         string? ChannelAccountId = null,
         bool CreateMissingSkus = false,
@@ -106,48 +227,4 @@ internal static class IntegrationsEndpoints
         int RetriedOrdersCount,
         int AllocatedOrdersCount,
         IReadOnlyList<UnmatchedChannelListingDto> UnmatchedListings);
-}
-
-/// <summary>
-/// Resolves per-tenant channel account credentials from structured configuration
-/// (<c>ChannelAccounts:{tenantId}:{channelId}:{channelAccountId}</c>) with fail-closed semantics.
-/// </summary>
-internal sealed class ConfigurationChannelAccountConfigResolver(IConfiguration configuration) : IChannelAccountConfigResolver
-{
-    public ValueTask<ChannelAccountConfig> GetRequiredConfigAsync(
-        TenantId tenantId,
-        string channelId,
-        string channelAccountId,
-        CancellationToken ct = default)
-    {
-        if (tenantId.IsEmpty)
-        {
-            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
-        }
-
-        var section = configuration.GetSection($"ChannelAccounts:{tenantId.Value}:{channelId}:{channelAccountId}");
-        var baseUrlRaw = section["BaseUrl"];
-        var accessToken = section["AccessToken"] ?? string.Empty;
-        var webhookSecret = section["WebhookSecret"] ?? string.Empty;
-
-        if (string.IsNullOrWhiteSpace(baseUrlRaw) || !Uri.TryCreate(baseUrlRaw, UriKind.Absolute, out var baseUrl))
-        {
-            throw new InvalidOperationException(
-                $"No store account configuration found for channel '{channelId}' (account '{channelAccountId}').");
-        }
-
-        var settingsSection = section.GetSection("Settings");
-        var settings = settingsSection.GetChildren()
-            .Where(c => c.Value is not null)
-            .ToDictionary(c => c.Key, c => c.Value!, StringComparer.OrdinalIgnoreCase);
-
-        return ValueTask.FromResult(new ChannelAccountConfig(
-            tenantId,
-            channelId,
-            channelAccountId,
-            baseUrl,
-            accessToken,
-            webhookSecret,
-            settings.Count > 0 ? settings : null));
-    }
 }

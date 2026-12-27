@@ -64,9 +64,13 @@ builder.Services
     .AddAutomationModule()
     .AddInvoicingModule()
     .AddShopifyConnector(builder.Configuration)
-    .AddVendureConnector(builder.Configuration);
+    .AddVendureConnector(builder.Configuration)
+    .AddDataPlaneMigrations(typeof(Program).Assembly);
 
-builder.Services.AddSingleton<IChannelAccountConfigResolver, ConfigurationChannelAccountConfigResolver>();
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<PostgresChannelAccountStore>();
+builder.Services.AddSingleton<IChannelAccountStore>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
+builder.Services.AddSingleton<IChannelAccountConfigResolver>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
 
 var app = builder.Build();
 

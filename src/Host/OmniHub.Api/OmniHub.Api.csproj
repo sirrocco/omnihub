@@ -4,6 +4,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
@@ -25,5 +26,9 @@
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
     <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Vendure\OmniHub.Connectors.Vendure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Integrations\Migrations\*.sql" />
   </ItemGroup>
 </Project>

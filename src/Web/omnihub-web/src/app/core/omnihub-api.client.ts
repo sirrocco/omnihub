@@ -83,6 +83,35 @@ export interface SyncListingsResponse {
   unmatchedListings: UnmatchedChannelListingDto[];
 }
 
+export interface ChannelFieldDescriptorDto {
+  key: string;
+  label: string;
+  kind: 'text' | 'url' | 'secret' | 'number' | 'select';
+  required: boolean;
+  placeholder?: string | null;
+  helpText?: string | null;
+  options?: string[] | null;
+}
+
+export interface ChannelDescriptorDto {
+  channelId: string;
+  displayName: string;
+  kind: string;
+  supportsListingSync: boolean;
+  configFields: ChannelFieldDescriptorDto[];
+}
+
+export interface ChannelAccountSummaryDto {
+  channelId: string;
+  accountId: string;
+  displayName: string;
+  baseUrl: string;
+  settings: Record<string, string>;
+  configuredSecrets: string[];
+  enabled: boolean;
+  updatedAt: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class OmniHubApiClient {
   private readonly http = inject(HttpClient);
@@ -157,5 +186,30 @@ export class OmniHubApiClient {
     body: { channelAccountId?: string; createMissingSkus?: boolean; retryUnmappedOrders?: boolean }
   ): Observable<SyncListingsResponse> {
     return this.http.post<SyncListingsResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
+  }
+
+  listChannelDescriptors(): Observable<ChannelDescriptorDto[]> {
+    return this.http.get<ChannelDescriptorDto[]>('/api/integrations/channels');
+  }
+
+  listChannelAccounts(): Observable<ChannelAccountSummaryDto[]> {
+    return this.http.get<ChannelAccountSummaryDto[]>('/api/integrations/accounts');
+  }
+
+  saveChannelAccount(
+    channelId: string,
+    accountId: string,
+    body: { displayName?: string; fields: Record<string, string>; enabled?: boolean }
+  ): Observable<ChannelAccountSummaryDto> {
+    return this.http.put<ChannelAccountSummaryDto>(
+      `/api/integrations/accounts/${encodeURIComponent(channelId)}/${encodeURIComponent(accountId)}`,
+      body
+    );
+  }
+
+  deleteChannelAccount(channelId: string, accountId: string): Observable<void> {
+    return this.http.delete<void>(
+      `/api/integrations/accounts/${encodeURIComponent(channelId)}/${encodeURIComponent(accountId)}`
+    );
   }
 }

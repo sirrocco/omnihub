@@ -2,21 +2,13 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
+  ChannelAccountSummaryDto,
+  ChannelDescriptorDto,
   OmniHubApiClient,
   SkuDto,
   SyncListingsResponse,
   UnmatchedChannelListingDto,
 } from '../../core/omnihub-api.client';
-
-interface ChannelIntegration {
-  id: string;
-  name: string;
-  kind: 'Webstore' | 'Marketplace' | 'Courier';
-  status: 'Connected' | 'Ready';
-  syncLag: string;
-  dlqCount: number;
-  supportsListingSync: boolean;
-}
 
 @Component({
   selector: 'app-integrations-page',
@@ -26,8 +18,8 @@ interface ChannelIntegration {
     <section class="page">
       <header class="page-header">
         <div>
-          <h1>Integrations &amp; Sync Health</h1>
-          <p class="subtitle">Isolated marketplace, webstore, and courier connectors with per-tenant rate limits, listing sync, and DLQ visibility (ADR-003).</p>
+          <h1>Integrations &amp; Store Accounts</h1>
+          <p class="subtitle">Connect unlimited stores per tenant with encrypted credentials, schema-driven settings, and automated listing sync (ADR-003).</p>
         </div>
         <div class="sync-options">
           <label class="checkbox-label">
@@ -37,48 +29,171 @@ interface ChannelIntegration {
         </div>
       </header>
 
-      @if (syncMessage()) {
-        <p class="feedback" [class.error]="syncError()">{{ syncMessage() }}</p>
+      @if (feedbackMessage()) {
+        <p class="feedback" [class.error]="feedbackError()">{{ feedbackMessage() }}</p>
       }
 
       <div class="card">
+        <h2>Available Connectors</h2>
         <table>
           <thead>
             <tr>
               <th>Connector</th>
               <th>Type</th>
-              <th>Status</th>
-              <th>Sync Lag</th>
-              <th>DLQ Messages</th>
-              <th>Catalog Sync</th>
+              <th>Connected Stores</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            @for (ch of channels(); track ch.id) {
+            @for (ch of descriptors(); track ch.channelId) {
               <tr>
-                <td><strong>{{ ch.name }}</strong></td>
+                <td><strong>{{ ch.displayName }}</strong></td>
                 <td>{{ ch.kind }}</td>
-                <td><span class="badge">{{ ch.status }}</span></td>
-                <td>{{ ch.syncLag }}</td>
-                <td>{{ ch.dlqCount }}</td>
                 <td>
-                  @if (ch.supportsListingSync) {
-                    <button
-                      type="button"
-                      class="btn-secondary"
-                      [disabled]="syncingChannel() === ch.id"
-                      (click)="syncListings(ch.id)">
-                      {{ syncingChannel() === ch.id ? 'Syncing...' : 'Sync Listings' }}
-                    </button>
+                  @let chAccounts = accountsForChannel(ch.channelId);
+                  @if (chAccounts.length === 0) {
+                    <span class="muted">Not configured</span>
                   } @else {
-                    <span class="muted">N/A</span>
+                    <span class="badge">{{ chAccounts.length }} connected</span>
                   }
+                </td>
+                <td>
+                  <button type="button" class="btn-secondary" (click)="openNewAccountForm(ch)">
+                    + Configure Store
+                  </button>
                 </td>
               </tr>
             }
           </tbody>
         </table>
       </div>
+
+      @if (accounts().length > 0) {
+        <div class="card" style="margin-top: 1.5rem;">
+          <h2>Connected Store Accounts</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Channel</th>
+                <th>Account ID</th>
+                <th>Store / API URL</th>
+                <th>Secrets</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (acc of accounts(); track acc.channelId + ':' + acc.accountId) {
+                <tr>
+                  <td><strong>{{ acc.channelId }}</strong></td>
+                  <td>
+                    <code>{{ acc.accountId }}</code>
+                    @if (acc.displayName && acc.displayName !== acc.accountId) {
+                      <span class="muted"> ({{ acc.displayName }})</span>
+                    }
+                  </td>
+                  <td><code>{{ acc.baseUrl }}</code></td>
+                  <td>
+                    @if (acc.configuredSecrets.length === 0) {
+                      <span class="muted">None</span>
+                    } @else {
+                      <span class="badge">{{ acc.configuredSecrets.length }} encrypted</span>
+                    }
+                  </td>
+                  <td style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                    <button type="button" class="btn-secondary" (click)="openEditAccountForm(acc)">
+                      Edit
+                    </button>
+                    @if (channelSupportsSync(acc.channelId)) {
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        [disabled]="syncingKey() === acc.channelId + ':' + acc.accountId"
+                        (click)="syncListings(acc.channelId, acc.accountId)">
+                        {{ syncingKey() === acc.channelId + ':' + acc.accountId ? 'Syncing...' : 'Sync Listings' }}
+                      </button>
+                    }
+                    <button type="button" class="btn-secondary" (click)="deleteAccount(acc)">
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+
+      @if (editingChannel(); as ch) {
+        <div class="card" style="margin-top: 1.5rem;">
+          <h2>Configure {{ ch.displayName }}</h2>
+          <p class="subtitle">Secrets are encrypted at rest and never returned to the browser. Leave saved secret fields blank to keep existing tokens.</p>
+
+          <form (ngSubmit)="saveAccount()" class="form-grid" style="margin-top: 1rem;">
+            <label>
+              Account ID (slug)
+              <input
+                type="text"
+                [(ngModel)]="formAccountId"
+                name="accountId"
+                [readonly]="isEditingExisting()"
+                placeholder="default or eu-store"
+                required />
+            </label>
+
+            <label>
+              Display Name
+              <input
+                type="text"
+                [(ngModel)]="formDisplayName"
+                name="displayName"
+                placeholder="e.g. EU Flagship Store" />
+            </label>
+
+            @for (field of ch.configFields; track field.key) {
+              <label>
+                <span>
+                  {{ field.label }}
+                  @if (field.required) { <strong>*</strong> }
+                  @if (field.kind === 'secret' && editingConfiguredSecrets().includes(field.key)) {
+                    <span class="badge" style="margin-left: 0.4rem;">Saved ••••</span>
+                  }
+                </span>
+
+                @if (field.kind === 'select' && field.options?.length) {
+                  <select
+                    [ngModel]="formFields()[field.key] || ''"
+                    (ngModelChange)="setFormField(field.key, $event)"
+                    [name]="'field-' + field.key">
+                    <option value="">Select...</option>
+                    @for (opt of field.options; track opt) {
+                      <option [value]="opt">{{ opt }}</option>
+                    }
+                  </select>
+                } @else {
+                  <input
+                    [type]="field.kind === 'secret' ? 'password' : field.kind === 'url' ? 'url' : field.kind === 'number' ? 'number' : 'text'"
+                    [ngModel]="formFields()[field.key] || ''"
+                    (ngModelChange)="setFormField(field.key, $event)"
+                    [name]="'field-' + field.key"
+                    [placeholder]="field.kind === 'secret' && editingConfiguredSecrets().includes(field.key) ? 'Leave blank to keep saved secret' : (field.placeholder || '')"
+                    [required]="field.required && !(field.kind === 'secret' && editingConfiguredSecrets().includes(field.key))" />
+                }
+
+                @if (field.helpText) {
+                  <small class="muted">{{ field.helpText }}</small>
+                }
+              </label>
+            }
+
+            <div style="display: flex; gap: 0.75rem; align-items: center; grid-column: 1 / -1;">
+              <button type="submit" class="btn-primary" [disabled]="savingAccount()">
+                {{ savingAccount() ? 'Saving...' : 'Save Store Configuration' }}
+              </button>
+              <button type="button" class="btn-secondary" (click)="closeForm()">Cancel</button>
+            </div>
+          </form>
+        </div>
+      }
 
       @if (lastSync(); as sync) {
         @if (sync.unmatchedListings.length > 0) {
@@ -146,78 +261,156 @@ interface ChannelIntegration {
 export class IntegrationsPageComponent implements OnInit {
   private readonly api = inject(OmniHubApiClient);
 
-  readonly channels = signal<ChannelIntegration[]>([
-    {
-      id: 'shopify',
-      name: 'Shopify Admin API (REST + Webhooks)',
-      kind: 'Webstore',
-      status: 'Ready',
-      syncLag: '< 2s (coalesced)',
-      dlqCount: 0,
-      supportsListingSync: true,
-    },
-    {
-      id: 'vendure',
-      name: 'Vendure Webstore (GraphQL)',
-      kind: 'Webstore',
-      status: 'Connected',
-      syncLag: '< 2s (coalesced)',
-      dlqCount: 0,
-      supportsListingSync: true,
-    },
-    {
-      id: 'sandbox-marketplace',
-      name: 'Sandbox Marketplace',
-      kind: 'Marketplace',
-      status: 'Connected',
-      syncLag: '< 2s (coalesced)',
-      dlqCount: 0,
-      supportsListingSync: false,
-    },
-    {
-      id: 'sandbox-courier',
-      name: 'Sandbox Courier (Zero-Retry SideEffect)',
-      kind: 'Courier',
-      status: 'Ready',
-      syncLag: 'Real-time + Reconciler',
-      dlqCount: 0,
-      supportsListingSync: false,
-    },
-  ]);
-
+  readonly descriptors = signal<ChannelDescriptorDto[]>([]);
+  readonly accounts = signal<ChannelAccountSummaryDto[]>([]);
   readonly skus = signal<SkuDto[]>([]);
-  readonly syncingChannel = signal<string | null>(null);
-  readonly syncMessage = signal<string>('');
-  readonly syncError = signal<boolean>(false);
+
+  readonly editingChannel = signal<ChannelDescriptorDto | null>(null);
+  readonly isEditingExisting = signal<boolean>(false);
+  readonly editingConfiguredSecrets = signal<string[]>([]);
+  readonly formFields = signal<Record<string, string>>({});
+  readonly savingAccount = signal<boolean>(false);
+
+  readonly syncingKey = signal<string | null>(null);
+  readonly feedbackMessage = signal<string>('');
+  readonly feedbackError = signal<boolean>(false);
   readonly lastSync = signal<SyncListingsResponse | null>(null);
   readonly selectedSkuByListing = signal<Record<string, string>>({});
   readonly packByListing = signal<Record<string, number>>({});
 
+  formAccountId = 'default';
+  formDisplayName = '';
   createMissingSkus = false;
 
   ngOnInit(): void {
+    this.api.listChannelDescriptors().subscribe({
+      next: (items) => this.descriptors.set(items),
+      error: () => {},
+    });
+    this.loadAccounts();
     this.api.listSkus().subscribe({
       next: (items) => this.skus.set(items),
       error: () => {},
     });
   }
 
-  syncListings(channelId: string): void {
-    this.syncingChannel.set(channelId);
-    this.syncMessage.set('');
-    this.syncError.set(false);
+  loadAccounts(): void {
+    this.api.listChannelAccounts().subscribe({
+      next: (items) => this.accounts.set(items),
+      error: () => {},
+    });
+  }
+
+  accountsForChannel(channelId: string): ChannelAccountSummaryDto[] {
+    return this.accounts().filter((a) => a.channelId === channelId);
+  }
+
+  channelSupportsSync(channelId: string): boolean {
+    return this.descriptors().some((d) => d.channelId === channelId && d.supportsListingSync);
+  }
+
+  openNewAccountForm(channel: ChannelDescriptorDto): void {
+    const existingCount = this.accountsForChannel(channel.channelId).length;
+    this.editingChannel.set(channel);
+    this.isEditingExisting.set(false);
+    this.editingConfiguredSecrets.set([]);
+    this.formAccountId = existingCount === 0 ? 'default' : `${channel.channelId}-${existingCount + 1}`;
+    this.formDisplayName = '';
+    this.formFields.set({});
+    this.feedbackMessage.set('');
+  }
+
+  openEditAccountForm(account: ChannelAccountSummaryDto): void {
+    const descriptor = this.descriptors().find((d) => d.channelId === account.channelId);
+    if (!descriptor) {
+      return;
+    }
+
+    this.editingChannel.set(descriptor);
+    this.isEditingExisting.set(true);
+    this.editingConfiguredSecrets.set(account.configuredSecrets);
+    this.formAccountId = account.accountId;
+    this.formDisplayName = account.displayName;
+    this.formFields.set({ baseUrl: account.baseUrl, ...account.settings });
+    this.feedbackMessage.set('');
+  }
+
+  closeForm(): void {
+    this.editingChannel.set(null);
+  }
+
+  setFormField(key: string, value: string): void {
+    this.formFields.update((cur) => ({ ...cur, [key]: value }));
+  }
+
+  saveAccount(): void {
+    const ch = this.editingChannel();
+    if (!ch || !this.formAccountId.trim()) {
+      return;
+    }
+
+    this.savingAccount.set(true);
+    this.feedbackMessage.set('');
+    this.feedbackError.set(false);
+
+    this.api
+      .saveChannelAccount(ch.channelId, this.formAccountId.trim(), {
+        displayName: this.formDisplayName.trim() || this.formAccountId.trim(),
+        fields: this.formFields(),
+        enabled: true,
+      })
+      .subscribe({
+        next: (saved) => {
+          this.savingAccount.set(false);
+          this.editingChannel.set(null);
+          this.loadAccounts();
+          this.feedbackError.set(false);
+          this.feedbackMessage.set(
+            `Saved ${saved.channelId}/${saved.accountId} (${saved.configuredSecrets.length} secret(s) encrypted).`
+          );
+        },
+        error: (err) => {
+          this.savingAccount.set(false);
+          this.feedbackError.set(true);
+          this.feedbackMessage.set(
+            err?.error?.error || err?.error?.title || 'Failed to save store configuration.'
+          );
+        },
+      });
+  }
+
+  deleteAccount(account: ChannelAccountSummaryDto): void {
+    this.api.deleteChannelAccount(account.channelId, account.accountId).subscribe({
+      next: () => {
+        this.loadAccounts();
+        this.feedbackError.set(false);
+        this.feedbackMessage.set(`Removed ${account.channelId}/${account.accountId}.`);
+      },
+      error: () => {
+        this.feedbackError.set(true);
+        this.feedbackMessage.set(`Failed to remove ${account.channelId}/${account.accountId}.`);
+      },
+    });
+  }
+
+  syncListings(channelId: string, accountId: string): void {
+    const key = `${channelId}:${accountId}`;
+    this.syncingKey.set(key);
+    this.feedbackMessage.set('');
+    this.feedbackError.set(false);
 
     this.api
       .syncChannelListings(channelId, {
+        channelAccountId: accountId,
         createMissingSkus: this.createMissingSkus,
         retryUnmappedOrders: true,
       })
       .subscribe({
         next: (res) => {
-          this.syncingChannel.set(null);
+          this.syncingKey.set(null);
           this.lastSync.set(res);
-          this.syncMessage.set(
-            `Synced ${res.channelId}: ${res.fetchedCount} fetched, ${res.linkedCount} linked` +
+          this.feedbackMessage.set(
+            `Synced ${res.channelId}/${accountId}: ${res.fetchedCount} fetched, ${res.linkedCount} linked` +
               (res.createdSkusCount > 0 ? `, ${res.createdSkusCount} new SKUs created` : '') +
               (res.unmatchedListings.length > 0 ? `, ${res.unmatchedListings.length} unmatched` : '') +
               (res.retriedOrdersCount > 0
@@ -230,10 +423,10 @@ export class IntegrationsPageComponent implements OnInit {
           }
         },
         error: (err) => {
-          this.syncingChannel.set(null);
-          this.syncError.set(true);
-          this.syncMessage.set(
-            err?.error?.title || err?.error?.error || `Failed to sync listings from ${channelId}.`
+          this.syncingKey.set(null);
+          this.feedbackError.set(true);
+          this.feedbackMessage.set(
+            err?.error?.title || err?.error?.error || `Failed to sync listings from ${channelId}/${accountId}.`
           );
         },
       });
@@ -277,12 +470,12 @@ export class IntegrationsPageComponent implements OnInit {
                 }
               : null
           );
-          this.syncError.set(false);
-          this.syncMessage.set(`Mapped ${item.externalSku} (${item.externalListingId}) with pack ×${packMultiplier}.`);
+          this.feedbackError.set(false);
+          this.feedbackMessage.set(`Mapped ${item.externalSku} (${item.externalListingId}) with pack ×${packMultiplier}.`);
         },
         error: () => {
-          this.syncError.set(true);
-          this.syncMessage.set(`Failed to map ${item.externalSku}.`);
+          this.feedbackError.set(true);
+          this.feedbackMessage.set(`Failed to map ${item.externalSku}.`);
         },
       });
   }

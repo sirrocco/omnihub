@@ -44,7 +44,29 @@ public static class VendureConnectorRegistration
         services.AddScoped<IOrderProvider>(sp => sp.GetRequiredService<VendureChannelAdapter>());
         services.AddScoped<IListingPublisher>(sp => sp.GetRequiredService<VendureChannelAdapter>());
         services.AddScoped<IListingCatalogProvider>(sp => sp.GetRequiredService<VendureChannelAdapter>());
+        services.AddSingleton<IChannelDescriptor, VendureChannelDescriptor>();
 
         return services;
     }
+}
+
+internal sealed class VendureChannelDescriptor : IChannelDescriptor
+{
+    public string ChannelId => VendureMapper.Channel;
+    public string DisplayName => "Vendure Webstore (GraphQL)";
+    public string Kind => "Webstore";
+    public bool SupportsListingSync => true;
+
+    public IReadOnlyList<ChannelFieldDescriptor> ConfigFields { get; } =
+    [
+        new("baseUrl", "Admin GraphQL API URL", ChannelFieldKind.Url, Required: true,
+            Placeholder: "http://localhost:3000/admin-api",
+            HelpText: "Full URL to your Vendure /admin-api endpoint."),
+        new("adminUsername", "Admin Username", ChannelFieldKind.Text, Required: true,
+            Placeholder: "superadmin"),
+        new("adminPassword", "Admin Password", ChannelFieldKind.Secret, Required: true,
+            Placeholder: "••••••••"),
+        new("webhookSecret", "Webhook HMAC Secret", ChannelFieldKind.Secret, Required: false,
+            Placeholder: "vendure-webhook-secret"),
+    ];
 }
