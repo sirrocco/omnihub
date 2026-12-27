@@ -58,7 +58,9 @@ public sealed record CanonicalShipmentRequest(
     string PostalCode,
     string City,
     string CountryCode,
-    decimal WeightKg);
+    decimal WeightKg,
+    string? ChannelId = null,
+    string? ExternalOrderId = null);
 
 public abstract record LabelCreationOutcome
 {
@@ -66,7 +68,8 @@ public abstract record LabelCreationOutcome
         string TrackingNumber,
         byte[] LabelPayload,
         LabelFormat Format,
-        string CarrierRef) : LabelCreationOutcome;
+        string CarrierRef,
+        bool ChannelAlreadyNotified = false) : LabelCreationOutcome;
 
     public sealed record RejectedPermanent(CarrierErrorCode Code, string SafeMessage) : LabelCreationOutcome;
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelCreationOutcome;

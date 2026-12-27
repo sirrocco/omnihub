@@ -17,12 +17,14 @@ Model **network uncertainty explicitly** in gateway return contracts and mandate
 ```csharp
 public abstract record LabelCreationOutcome
 {
-    public sealed record Created(string TrackingNumber, byte[] LabelPayload, LabelFormat Format, string CarrierRef) : LabelCreationOutcome;
+    public sealed record Created(string TrackingNumber, byte[] LabelPayload, LabelFormat Format, string CarrierRef, bool ChannelAlreadyNotified = false) : LabelCreationOutcome;
     public sealed record RejectedPermanent(CarrierErrorCode Code, string SafeMessage) : LabelCreationOutcome;
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelCreationOutcome;
     public sealed record UncertainTimeout(string IdempotencyKey, string DiagnosticReason) : LabelCreationOutcome;
 }
 ```
+
+- **Marketplace / Webstore-Issued Labels (e.g., Allegro WzA, eMAG AWB, Amazon Buy Shipping):** When the sales channel itself issues shipping labels, that channel's connector also implements `ICarrierGateway` (using `ChannelId` + `ExternalOrderId` on `CanonicalShipmentRequest`), runs label creation through the same zero-retry `"{Vendor}:SideEffect"` pipeline, stores label bytes under `tenants/{tenant_id}/labels/`, and returns `Created(..., ChannelAlreadyNotified: true)` so OmniHub skips redundant tracking push-back.
 
 - **Split Polly v8 Resilience Pipelines:** Use retries + jittered backoff + circuit breakers on safe/idempotent `"{Vendor}:Read"` clients, but **disable automatic retries** on non-idempotent `"{Vendor}:SideEffect"` clients (like billable label creation unless native server-side idempotency is guaranteed).
 - **Reconciliation on `UncertainTimeout`:** Shift timed-out label creations into a reconciliation job (`ReconcileLabelAsync`) querying the carrier by `idempotencyKey` before ever attempting a fresh booking.
