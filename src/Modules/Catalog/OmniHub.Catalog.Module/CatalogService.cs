@@ -320,6 +320,216 @@ internal sealed class CatalogService(
         return [.. rows];
     }
 
+    public async Task<ChannelListingImportResult> ImportChannelListingsAsync(
+        ImportChannelListingsCommand command,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (command.TenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(command));
+        }
+
+        if (string.IsNullOrWhiteSpace(command.ChannelId))
+        {
+            throw new ArgumentException("ChannelId is required.", nameof(command));
+        }
+
+        ArgumentNullException.ThrowIfNull(command.Listings);
+        if (command.Listings.Count == 0)
+        {
+            return new ChannelListingImportResult(0, 0, 0, []);
+        }
+
+        var channelId = command.ChannelId.Trim();
+        var normalized = new List<ImportedChannelListingInput>(command.Listings.Count);
+        var seenSkus = new HashSet<string>(StringComparer.Ordinal);
+        var seenListingIds = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var item in command.Listings)
+        {
+            if (string.IsNullOrWhiteSpace(item.ExternalSku) || string.IsNullOrWhiteSpace(item.ExternalListingId))
+            {
+                continue;
+            }
+
+            var sku = item.ExternalSku.Trim();
+            var listingId = item.ExternalListingId.Trim();
+            if (!seenSkus.Add(sku) || !seenListingIds.Add(listingId))
+            {
+                continue;
+            }
+
+            var currency = !string.IsNullOrWhiteSpace(item.Currency) && item.Currency.Trim().Length == 3
+                ? item.Currency.Trim().ToUpperInvariant()
+                : "USD";
+
+            normalized.Add(new ImportedChannelListingInput(
+                listingId,
+                sku,
+                string.IsNullOrWhiteSpace(item.Title) ? sku : item.Title.Trim(),
+                Math.Max(0m, item.Price),
+                currency));
+        }
+
+        if (normalized.Count == 0)
+        {
+            return new ChannelListingImportResult(command.Listings.Count, 0, 0, []);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var skuCodes = normalized.Select(n => n.ExternalSku).ToArray();
+
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        var existingSkus = (await tx.Connection.QueryAsync<SkuCodeLookupRow>(
+            new CommandDefinition(
+                """
+                SELECT sku_id AS SkuId, sku_code AS SkuCode
+                FROM catalog_skus
+                WHERE tenant_id = @TenantId
+                  AND sku_code = ANY(@SkuCodes);
+                """,
+                new { TenantId = command.TenantId.Value, SkuCodes = skuCodes },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false))
+            .ToDictionary(r => r.SkuCode, r => r.SkuId, StringComparer.Ordinal);
+
+        // Include already-mapped channel listings (e.g. multipacks whose external SKU differs from internal sku_code)
+        // so repeated syncs refresh their external listing ID/price instead of flagging them as unmatched.
+        var existingMappings = await tx.Connection.QueryAsync<SkuCodeLookupRow>(
+            new CommandDefinition(
+                """
+                SELECT sku_id AS SkuId, external_sku AS SkuCode
+                FROM catalog_channel_listings
+                WHERE tenant_id = @TenantId
+                  AND channel_id = @ChannelId
+                  AND external_sku = ANY(@SkuCodes);
+                """,
+                new { TenantId = command.TenantId.Value, ChannelId = channelId, SkuCodes = skuCodes },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        foreach (var mapping in existingMappings)
+        {
+            existingSkus.TryAdd(mapping.SkuCode, mapping.SkuId);
+        }
+
+        var createdSkusCount = 0;
+        var unmatched = new List<UnmatchedChannelListingDto>();
+        var toCreate = new List<ImportedChannelListingInput>();
+
+        foreach (var item in normalized)
+        {
+            if (existingSkus.ContainsKey(item.ExternalSku))
+            {
+                continue;
+            }
+
+            if (command.CreateMissingSkus)
+            {
+                toCreate.Add(item);
+            }
+            else
+            {
+                unmatched.Add(new UnmatchedChannelListingDto(
+                    item.ExternalListingId,
+                    item.ExternalSku,
+                    item.Title,
+                    item.Price,
+                    item.Currency));
+            }
+        }
+
+        if (toCreate.Count > 0)
+        {
+            var insertedSkus = await tx.Connection.QueryAsync<SkuCodeLookupRow>(
+                new CommandDefinition(
+                    """
+                    INSERT INTO catalog_skus (sku_id, tenant_id, sku_code, name, is_bundle, created_at, updated_at)
+                    SELECT s.sku_id, @TenantId, s.sku_code, s.name, FALSE, @Now, @Now
+                    FROM unnest(@SkuIds::uuid[], @SkuCodes::text[], @Names::text[]) AS s(sku_id, sku_code, name)
+                    ON CONFLICT (tenant_id, sku_code) DO NOTHING
+                    RETURNING sku_id AS SkuId, sku_code AS SkuCode;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        SkuIds = toCreate.Select(_ => Guid.CreateVersion7()).ToArray(),
+                        SkuCodes = toCreate.Select(x => x.ExternalSku).ToArray(),
+                        Names = toCreate.Select(x => x.Title).ToArray(),
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            foreach (var row in insertedSkus)
+            {
+                existingSkus[row.SkuCode] = row.SkuId;
+                createdSkusCount++;
+            }
+        }
+
+        var toLink = normalized
+            .Where(item => existingSkus.ContainsKey(item.ExternalSku))
+            .ToArray();
+
+        if (toLink.Length > 0)
+        {
+            // Preserve any operator-configured sku_id and pack_multiplier on existing mappings;
+            // only refresh the external listing ID, price, currency, and active flag.
+            await tx.Connection.ExecuteAsync(
+                new CommandDefinition(
+                    """
+                    INSERT INTO catalog_channel_listings (
+                        listing_id, tenant_id, channel_id, external_listing_id, external_sku,
+                        sku_id, pack_multiplier, price, currency, active, created_at, updated_at
+                    )
+                    SELECT l.listing_id, @TenantId, @ChannelId, l.external_listing_id, l.external_sku,
+                           l.sku_id, 1, l.price, l.currency, TRUE, @Now, @Now
+                    FROM unnest(
+                        @ListingIds::uuid[],
+                        @ExternalListingIds::text[],
+                        @ExternalSkus::text[],
+                        @SkuIds::uuid[],
+                        @Prices::numeric[],
+                        @Currencies::char(3)[]
+                    ) AS l(listing_id, external_listing_id, external_sku, sku_id, price, currency)
+                    ON CONFLICT (tenant_id, channel_id, external_sku)
+                    DO UPDATE SET
+                        external_listing_id = EXCLUDED.external_listing_id,
+                        price = EXCLUDED.price,
+                        currency = EXCLUDED.currency,
+                        active = TRUE,
+                        updated_at = @Now;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        ChannelId = channelId,
+                        ListingIds = toLink.Select(_ => Guid.CreateVersion7()).ToArray(),
+                        ExternalListingIds = toLink.Select(x => x.ExternalListingId).ToArray(),
+                        ExternalSkus = toLink.Select(x => x.ExternalSku).ToArray(),
+                        SkuIds = toLink.Select(x => existingSkus[x.ExternalSku]).ToArray(),
+                        Prices = toLink.Select(x => x.Price).ToArray(),
+                        Currencies = toLink.Select(x => x.Currency).ToArray(),
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+
+        return new ChannelListingImportResult(
+            FetchedCount: command.Listings.Count,
+            LinkedCount: toLink.Length,
+            CreatedSkusCount: createdSkusCount,
+            UnmatchedListings: unmatched);
+    }
+
+    private sealed record SkuCodeLookupRow(Guid SkuId, string SkuCode);
+
     private sealed record MappedListingRow(string ExternalSku, Guid SkuId, long PackMultiplier, bool IsBundle);
 
     private sealed record BundleComponentRow(Guid BundleSkuId, Guid ComponentSkuId, long Quantity);

@@ -168,4 +168,62 @@ public sealed class OrderCatalogControlPlaneTests(InventoryPostgresFixture fixtu
         Assert.Equal("RESERVED", retriedBackordered.Status);
         Assert.Equal(5, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.ReservedQty);
     }
+
+    [Fact]
+    public async Task Catalog_ImportChannelListings_AutoLinks_Preserves_PackMultiplier_And_Supports_CreateMissingSkus()
+    {
+        var (provider, _, _, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var catalog = provider.GetRequiredService<ICatalogService>();
+        var tenantId = TenantId.New();
+
+        var beans = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "BEANS-250G", "Espresso Beans 250g"));
+        // Operator previously configured a 6-pack mapping with custom external SKU
+        await catalog.UpsertChannelListingAsync(new UpsertChannelListingCommand(
+            tenantId, "shopify", "OLD-ID-6PK", "COFFEE-6PK", beans.SkuId, PackMultiplier: 6, Price: 50.00m, Currency: "USD"));
+
+        // 1. Strict sync (CreateMissingSkus = false):
+        //    - BEANS-250G matches existing internal SKU -> auto-linked
+        //    - COFFEE-6PK matches existing multipack mapping -> refreshed without clobbering PackMultiplier=6
+        //    - NEW-GRINDER has no match -> returned as unmatched
+        var strictResult = await catalog.ImportChannelListingsAsync(new ImportChannelListingsCommand(
+            tenantId,
+            "shopify",
+            [
+                new ImportedChannelListingInput("49001", "BEANS-250G", "Espresso Beans 250g", 12.00m, "USD"),
+                new ImportedChannelListingInput("49006", "COFFEE-6PK", "Espresso Beans 6-Pack", 64.00m, "USD"),
+                new ImportedChannelListingInput("49099", "NEW-GRINDER", "Hand Grinder", 45.00m, "USD"),
+            ],
+            CreateMissingSkus: false));
+
+        Assert.Equal(3, strictResult.FetchedCount);
+        Assert.Equal(2, strictResult.LinkedCount);
+        Assert.Equal(0, strictResult.CreatedSkusCount);
+        var unmatched = Assert.Single(strictResult.UnmatchedListings);
+        Assert.Equal("NEW-GRINDER", unmatched.ExternalSku);
+        Assert.Equal("49099", unmatched.ExternalListingId);
+
+        var listingsForBeans = await catalog.GetListingsForSkuAsync(tenantId, beans.SkuId);
+        var sixPack = Assert.Single(listingsForBeans, l => l.ExternalSku == "COFFEE-6PK");
+        Assert.Equal("49006", sixPack.ExternalListingId);
+        Assert.Equal(6, sixPack.PackMultiplier);
+        Assert.Equal(64.00m, sixPack.Price);
+
+        // 2. Bootstrap sync (CreateMissingSkus = true): creates NEW-GRINDER SKU and links it
+        var bootstrapResult = await catalog.ImportChannelListingsAsync(new ImportChannelListingsCommand(
+            tenantId,
+            "shopify",
+            [new ImportedChannelListingInput("49099", "NEW-GRINDER", "Hand Grinder", 45.00m, "USD")],
+            CreateMissingSkus: true));
+
+        Assert.Equal(1, bootstrapResult.CreatedSkusCount);
+        Assert.Equal(1, bootstrapResult.LinkedCount);
+        Assert.Empty(bootstrapResult.UnmatchedListings);
+
+        var resolved = await catalog.ResolveChannelLinesAsync(
+            tenantId, "shopify", [new ExternalOrderLineInput("NEW-GRINDER", 2)]);
+        Assert.False(resolved.HasUnmapped);
+        Assert.Equal(2, Assert.Single(resolved.LeafLines).Quantity);
+    }
 }

@@ -35,6 +35,22 @@ internal sealed record ShopifyOrderDto(
 internal sealed record ShopifyOrdersListResponse(
     [property: JsonPropertyName("orders")] IReadOnlyList<ShopifyOrderDto> Orders);
 
+internal sealed record ShopifyProductVariantDto(
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("title")] string? Title,
+    [property: JsonPropertyName("sku")] string? Sku,
+    [property: JsonPropertyName("price")] string Price,
+    [property: JsonPropertyName("inventory_item_id")] long InventoryItemId,
+    [property: JsonPropertyName("inventory_quantity")] long? InventoryQuantity);
+
+internal sealed record ShopifyProductDto(
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("variants")] IReadOnlyList<ShopifyProductVariantDto> Variants);
+
+internal sealed record ShopifyProductsListResponse(
+    [property: JsonPropertyName("products")] IReadOnlyList<ShopifyProductDto> Products);
+
 internal sealed record ShopifyInventorySetRequest(
     [property: JsonPropertyName("location_id")] long LocationId,
     [property: JsonPropertyName("inventory_item_id")] long InventoryItemId,
@@ -61,6 +77,7 @@ internal sealed record ShopifyCreateFulfillmentRequest(
 [JsonSourceGenerationOptions]
 [JsonSerializable(typeof(ShopifyOrderDto))]
 [JsonSerializable(typeof(ShopifyOrdersListResponse))]
+[JsonSerializable(typeof(ShopifyProductsListResponse))]
 [JsonSerializable(typeof(ShopifyInventorySetRequest))]
 [JsonSerializable(typeof(ShopifyVariantPriceUpdateRequest))]
 [JsonSerializable(typeof(ShopifyCreateFulfillmentRequest))]

@@ -65,6 +65,24 @@ export interface RetryAllocationResult {
   statusReason?: string | null;
 }
 
+export interface UnmatchedChannelListingDto {
+  externalListingId: string;
+  externalSku: string;
+  title: string;
+  price: number;
+  currency: string;
+}
+
+export interface SyncListingsResponse {
+  channelId: string;
+  fetchedCount: number;
+  linkedCount: number;
+  createdSkusCount: number;
+  retriedOrdersCount: number;
+  allocatedOrdersCount: number;
+  unmatchedListings: UnmatchedChannelListingDto[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class OmniHubApiClient {
   private readonly http = inject(HttpClient);
@@ -132,5 +150,12 @@ export class OmniHubApiClient {
 
   cancelOrder(orderId: string, idempotencyKey: string): Observable<void> {
     return this.http.post<void>(`/api/orders/${orderId}/cancel`, { idempotencyKey });
+  }
+
+  syncChannelListings(
+    channelId: string,
+    body: { channelAccountId?: string; createMissingSkus?: boolean; retryUnmappedOrders?: boolean }
+  ): Observable<SyncListingsResponse> {
+    return this.http.post<SyncListingsResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
   }
 }

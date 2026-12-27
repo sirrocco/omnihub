@@ -41,6 +41,19 @@ public sealed record CanonicalOrderEvent(
 
 public sealed record OrderPollPage(IReadOnlyList<CanonicalOrderEvent> Orders, SyncCursor NextCursor);
 
+public sealed record CanonicalChannelListing(
+    string ExternalListingId,
+    string ExternalSku,
+    string Title,
+    decimal Price,
+    string Currency,
+    long? ChannelStock = null,
+    IReadOnlyDictionary<string, string>? Metadata = null);
+
+public sealed record ChannelListingPage(
+    IReadOnlyList<CanonicalChannelListing> Listings,
+    SyncCursor? NextCursor);
+
 public abstract record ListingSyncOutcome
 {
     public sealed record Updated : ListingSyncOutcome;
@@ -104,6 +117,17 @@ public interface IOrderProvider
         TenantId tenantId,
         string channelAccountId,
         SyncCursor cursor,
+        CancellationToken ct = default);
+}
+
+public interface IListingCatalogProvider
+{
+    string ChannelId { get; }
+
+    Task<ChannelListingPage> FetchListingsPageAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        SyncCursor? cursor = null,
         CancellationToken ct = default);
 }
 

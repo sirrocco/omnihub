@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -38,7 +39,7 @@ internal static class VendureMapper
 internal sealed class VendureChannelAdapter(
     IHttpClientFactory httpClientFactory,
     VendureRateLimiter rateLimiter,
-    IOptions<VendureOptions> options) : IOrderProvider, IListingPublisher
+    IOptions<VendureOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
 {
     private const string PollOrdersQuery =
         """
@@ -53,6 +54,23 @@ internal sealed class VendureChannelAdapter(
                 unitPriceWithTax
                 productVariant { sku }
               }
+            }
+          }
+        }
+        """;
+
+    private const string FetchVariantsQuery =
+        """
+        query FetchVariants($skip: Int!, $take: Int!) {
+          productVariants(options: { skip: $skip, take: $take }) {
+            totalItems
+            items {
+              id
+              sku
+              name
+              priceWithTax
+              currencyCode
+              stockOnHand
             }
           }
         }
@@ -136,6 +154,61 @@ internal sealed class VendureChannelAdapter(
         var nextCursor = items.Count > 0 ? items[^1].UpdatedAt : cursor.Value;
 
         return new OrderPollPage(canonical, new SyncCursor(nextCursor));
+    }
+
+    public async Task<ChannelListingPage> FetchListingsPageAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        SyncCursor? cursor = null,
+        CancellationToken ct = default)
+    {
+        const int pageSize = 50;
+        var skip = cursor is not null && int.TryParse(cursor.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSkip) && parsedSkip >= 0
+            ? parsedSkip
+            : 0;
+
+        using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+        if (!lease.IsAcquired)
+        {
+            throw new InvalidOperationException("Per-tenant Vendure rate limit exceeded while syncing listings.");
+        }
+
+        var client = httpClientFactory.CreateClient(VendureConnectorRegistration.ReadClientName);
+        var gql = new VendureGraphQlRequest(FetchVariantsQuery, new Dictionary<string, object?>
+        {
+            ["skip"] = skip,
+            ["take"] = pageSize,
+        });
+
+        using var response = await client.PostAsJsonAsync(
+            new Uri(string.Empty, UriKind.Relative),
+            gql,
+            VendureJsonContext.Default.VendureGraphQlRequest,
+            ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        var parsed = await response.Content.ReadFromJsonAsync(VendureJsonContext.Default.VendureCatalogVariantsResponse, ct)
+            .ConfigureAwait(false);
+
+        var variantList = parsed?.Data?.ProductVariants;
+        var items = variantList?.Items ?? [];
+        var listings = items
+            .Where(v => !string.IsNullOrWhiteSpace(v.Sku))
+            .Select(v => new CanonicalChannelListing(
+                ExternalListingId: v.Id,
+                ExternalSku: v.Sku.Trim(),
+                Title: v.Name.Trim(),
+                Price: v.PriceWithTax / 100m,
+                Currency: v.CurrencyCode.ToUpperInvariant(),
+                ChannelStock: v.StockOnHand))
+            .ToArray();
+
+        var nextSkip = skip + items.Count;
+        var nextCursor = items.Count > 0 && variantList is not null && nextSkip < variantList.TotalItems
+            ? new SyncCursor(nextSkip.ToString(CultureInfo.InvariantCulture))
+            : null;
+
+        return new ChannelListingPage(listings, nextCursor);
     }
 
     public Task<ListingSyncOutcome> PushStockAsync(

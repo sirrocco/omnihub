@@ -35,6 +35,7 @@ public static class ShopifyConnectorRegistration
         services.AddScoped<ShopifyChannelAdapter>();
         services.AddScoped<IOrderProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddScoped<IListingPublisher>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
+        services.AddScoped<IListingCatalogProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
 
         return services;
     }

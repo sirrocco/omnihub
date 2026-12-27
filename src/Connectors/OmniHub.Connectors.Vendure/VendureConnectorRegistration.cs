@@ -43,6 +43,7 @@ public static class VendureConnectorRegistration
         services.AddScoped<VendureChannelAdapter>();
         services.AddScoped<IOrderProvider>(sp => sp.GetRequiredService<VendureChannelAdapter>());
         services.AddScoped<IListingPublisher>(sp => sp.GetRequiredService<VendureChannelAdapter>());
+        services.AddScoped<IListingCatalogProvider>(sp => sp.GetRequiredService<VendureChannelAdapter>());
 
         return services;
     }

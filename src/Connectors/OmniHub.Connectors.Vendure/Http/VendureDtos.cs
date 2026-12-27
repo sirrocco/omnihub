@@ -34,12 +34,31 @@ internal sealed record VendureOrdersDataDto(VendureOrdersListDto Orders);
 
 internal sealed record VendureOrdersResponse(VendureOrdersDataDto? Data, IReadOnlyList<VendureGraphQlError>? Errors);
 
+internal sealed record VendureCatalogVariantDto(
+    string Id,
+    string Sku,
+    string Name,
+    long PriceWithTax,
+    string CurrencyCode,
+    long StockOnHand);
+
+internal sealed record VendureCatalogVariantsListDto(
+    int TotalItems,
+    IReadOnlyList<VendureCatalogVariantDto> Items);
+
+internal sealed record VendureCatalogVariantsDataDto(VendureCatalogVariantsListDto ProductVariants);
+
+internal sealed record VendureCatalogVariantsResponse(
+    VendureCatalogVariantsDataDto? Data,
+    IReadOnlyList<VendureGraphQlError>? Errors);
+
 internal sealed record VendureMutationResponse(IReadOnlyList<VendureGraphQlError>? Errors);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(VendureGraphQlRequest))]
 [JsonSerializable(typeof(VendureOrderDto))]
 [JsonSerializable(typeof(VendureOrdersResponse))]
+[JsonSerializable(typeof(VendureCatalogVariantsResponse))]
 [JsonSerializable(typeof(VendureMutationResponse))]
 [JsonSerializable(typeof(Dictionary<string, object?>))]
 [JsonSerializable(typeof(long))]

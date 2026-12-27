@@ -137,6 +137,41 @@ public sealed class VendureConnectorTests
         Assert.Equal(["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"], seenAuthHeaders);
     }
 
+    [Fact]
+    public async Task Vendure_ListingCatalogProvider_Fetches_Variants_With_Cents_Conversion_And_Pagination()
+    {
+        const string variantsJson =
+            """
+            {
+              "data": {
+                "productVariants": {
+                  "totalItems": 3,
+                  "items": [
+                    { "id": "var-10", "sku": "MUG-RED", "name": "Red Mug", "priceWithTax": 1999, "currencyCode": "eur", "stockOnHand": 14 }
+                  ]
+                }
+              }
+            }
+            """;
+
+        await using var provider = BuildProvider(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(variantsJson, Encoding.UTF8, "application/json"),
+        });
+
+        var catalogProvider = provider.GetRequiredService<IListingCatalogProvider>();
+        var page = await catalogProvider.FetchListingsPageAsync(TenantId.New(), "vendure-main");
+
+        var item = Assert.Single(page.Listings);
+        Assert.Equal("var-10", item.ExternalListingId);
+        Assert.Equal("MUG-RED", item.ExternalSku);
+        Assert.Equal("Red Mug", item.Title);
+        Assert.Equal(19.99m, item.Price);
+        Assert.Equal("EUR", item.Currency);
+        Assert.Equal(14, item.ChannelStock);
+        Assert.Equal("1", page.NextCursor?.Value);
+    }
+
     private static ServiceProvider BuildProvider(Func<HttpRequestMessage, HttpResponseMessage> responder)
     {
         var config = new ConfigurationBuilder()

@@ -166,6 +166,65 @@ public sealed class ShopifyConnectorTests
         Assert.Equal(2, httpCalls);
     }
 
+    [Fact]
+    public async Task ListingCatalogProvider_Fetches_Shopify_Products_And_Extracts_InventoryItemId_And_Metadata()
+    {
+        var tenantId = TenantId.New();
+        var shop = new ChannelAccountConfig(
+            tenantId, "shopify", "shop-main",
+            new Uri("https://demo-shop.myshopify.com"),
+            "shpat_catalog", "shpss_catalog",
+            new Dictionary<string, string> { ["currency"] = "EUR" });
+
+        const string productsJson =
+            """
+            {
+              "products": [
+                {
+                  "id": 81001,
+                  "title": "Ceramic Mug",
+                  "variants": [
+                    { "id": 91001, "title": "Red", "sku": "MUG-RED-01", "price": "19.99", "inventory_item_id": 4900111, "inventory_quantity": 12 },
+                    { "id": 91002, "title": "Default Title", "sku": "", "price": "24.50", "inventory_item_id": 4900222, "inventory_quantity": 5 }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        string? capturedPath = null;
+        await using var provider = BuildProvider(
+            [shop],
+            req =>
+            {
+                capturedPath = req.RequestUri!.PathAndQuery;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(productsJson, Encoding.UTF8, "application/json"),
+                };
+            });
+
+        var catalogProvider = provider.GetRequiredService<IListingCatalogProvider>();
+        var page = await catalogProvider.FetchListingsPageAsync(tenantId, "shop-main", new SyncCursor("80000"));
+
+        Assert.Contains("since_id=80000", capturedPath, StringComparison.Ordinal);
+        Assert.Null(page.NextCursor);
+        Assert.Equal(2, page.Listings.Count);
+
+        var red = page.Listings[0];
+        Assert.Equal("4900111", red.ExternalListingId);
+        Assert.Equal("MUG-RED-01", red.ExternalSku);
+        Assert.Equal("Ceramic Mug - Red", red.Title);
+        Assert.Equal(19.99m, red.Price);
+        Assert.Equal("EUR", red.Currency);
+        Assert.Equal(12, red.ChannelStock);
+        Assert.Equal("91001", red.Metadata!["variantId"]);
+
+        var fallback = page.Listings[1];
+        Assert.Equal("SHOPIFY-VAR-91002", fallback.ExternalSku);
+        Assert.Equal("Ceramic Mug", fallback.Title);
+    }
+
     private static ServiceProvider BuildProvider(
         IReadOnlyList<ChannelAccountConfig> accounts,
         Func<HttpRequestMessage, HttpResponseMessage> responder,

@@ -49,6 +49,32 @@ public sealed record ChannelLineResolutionResult(
     public bool HasUnmapped => UnmappedExternalSkus.Count > 0;
 }
 
+public sealed record ImportedChannelListingInput(
+    string ExternalListingId,
+    string ExternalSku,
+    string Title,
+    decimal Price = 0m,
+    string Currency = "USD");
+
+public sealed record ImportChannelListingsCommand(
+    TenantId TenantId,
+    string ChannelId,
+    IReadOnlyList<ImportedChannelListingInput> Listings,
+    bool CreateMissingSkus = false);
+
+public sealed record UnmatchedChannelListingDto(
+    string ExternalListingId,
+    string ExternalSku,
+    string Title,
+    decimal Price,
+    string Currency);
+
+public sealed record ChannelListingImportResult(
+    int FetchedCount,
+    int LinkedCount,
+    int CreatedSkusCount,
+    IReadOnlyList<UnmatchedChannelListingDto> UnmatchedListings);
+
 /// <summary>
 /// Deep module facade for PIM SKUs, 1-level bundles, and multi-channel SKU-to-listing mappings.
 /// </summary>
@@ -60,4 +86,5 @@ public interface ICatalogService
     Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(TenantId tenantId, string channelId, IReadOnlyList<ExternalOrderLineInput> lines, CancellationToken ct = default);
     Task<IReadOnlyList<ChannelListingDto>> GetListingsForSkuAsync(TenantId tenantId, Guid skuId, CancellationToken ct = default);
     Task<IReadOnlyList<SkuDto>> ListSkusAsync(TenantId tenantId, CancellationToken ct = default);
+    Task<ChannelListingImportResult> ImportChannelListingsAsync(ImportChannelListingsCommand command, CancellationToken ct = default);
 }

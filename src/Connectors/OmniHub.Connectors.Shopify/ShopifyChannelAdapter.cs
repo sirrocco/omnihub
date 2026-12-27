@@ -51,7 +51,7 @@ internal sealed class ShopifyChannelAdapter(
     IHttpClientFactory httpClientFactory,
     IChannelAccountConfigResolver configResolver,
     ShopifyRateLimiter rateLimiter,
-    IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher
+    IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
 {
     public string ChannelId => ShopifyMapper.Channel;
 
@@ -124,6 +124,84 @@ internal sealed class ShopifyChannelAdapter(
         var nextCursor = items.Count > 0 ? items[^1].UpdatedAt : cursor.Value;
 
         return new OrderPollPage(canonical, new SyncCursor(nextCursor));
+    }
+
+    public async Task<ChannelListingPage> FetchListingsPageAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        SyncCursor? cursor = null,
+        CancellationToken ct = default)
+    {
+        const int pageSize = 50;
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+        var baseUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
+
+        using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+        if (!lease.IsAcquired)
+        {
+            throw new InvalidOperationException("Per-tenant Shopify rate limit exceeded while syncing listings.");
+        }
+
+        var path = $"/admin/api/{options.Value.ApiVersion}/products.json?limit={pageSize}&fields=id,title,variants";
+        if (cursor is not null && !string.IsNullOrWhiteSpace(cursor.Value))
+        {
+            path += $"&since_id={Uri.EscapeDataString(cursor.Value.Trim())}";
+        }
+
+        var requestUri = new Uri(baseUri, path);
+        var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
+        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, account.AccessToken);
+        using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        var parsed = await response.Content.ReadFromJsonAsync(ShopifyJsonContext.Default.ShopifyProductsListResponse, ct)
+            .ConfigureAwait(false);
+
+        var products = parsed?.Products ?? [];
+        var currency = account.Settings?.TryGetValue("currency", out var configuredCurrency) == true &&
+                       !string.IsNullOrWhiteSpace(configuredCurrency)
+            ? configuredCurrency.Trim().ToUpperInvariant()
+            : "USD";
+
+        var listings = new List<CanonicalChannelListing>();
+        foreach (var product in products)
+        {
+            foreach (var variant in product.Variants)
+            {
+                var externalSku = !string.IsNullOrWhiteSpace(variant.Sku)
+                    ? variant.Sku.Trim()
+                    : $"SHOPIFY-VAR-{variant.Id.ToString(CultureInfo.InvariantCulture)}";
+
+                var title = string.IsNullOrWhiteSpace(variant.Title) ||
+                            string.Equals(variant.Title, "Default Title", StringComparison.OrdinalIgnoreCase)
+                    ? product.Title.Trim()
+                    : $"{product.Title.Trim()} - {variant.Title.Trim()}";
+
+                var price = decimal.TryParse(variant.Price, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedPrice)
+                    ? parsedPrice
+                    : 0m;
+
+                listings.Add(new CanonicalChannelListing(
+                    ExternalListingId: variant.InventoryItemId.ToString(CultureInfo.InvariantCulture),
+                    ExternalSku: externalSku,
+                    Title: title,
+                    Price: price,
+                    Currency: currency,
+                    ChannelStock: variant.InventoryQuantity,
+                    Metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["productId"] = product.Id.ToString(CultureInfo.InvariantCulture),
+                        ["variantId"] = variant.Id.ToString(CultureInfo.InvariantCulture),
+                        ["inventoryItemId"] = variant.InventoryItemId.ToString(CultureInfo.InvariantCulture),
+                    }));
+            }
+        }
+
+        var nextCursor = products.Count >= pageSize
+            ? new SyncCursor(products[^1].Id.ToString(CultureInfo.InvariantCulture))
+            : null;
+
+        return new ChannelListingPage(listings, nextCursor);
     }
 
     public async Task<ListingSyncOutcome> PushStockAsync(

@@ -1,8 +1,12 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
+using OmniHub.Api.Integrations;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
+using OmniHub.Connectors.Sdk;
+using OmniHub.Connectors.Shopify;
+using OmniHub.Connectors.Vendure;
 using OmniHub.ControlPlane.Module;
 using OmniHub.Inventory.Module;
 using OmniHub.Invoicing.Module;
@@ -58,7 +62,11 @@ builder.Services
     .AddInventoryModule()
     .AddOrdersModule()
     .AddAutomationModule()
-    .AddInvoicingModule();
+    .AddInvoicingModule()
+    .AddShopifyConnector(builder.Configuration)
+    .AddVendureConnector(builder.Configuration);
+
+builder.Services.AddSingleton<IChannelAccountConfigResolver, ConfigurationChannelAccountConfigResolver>();
 
 var app = builder.Build();
 
@@ -141,6 +149,7 @@ app.MapInventoryEndpoints();
 app.MapOrdersEndpoints();
 app.MapAutomationEndpoints();
 app.MapInvoicingEndpoints();
+app.MapIntegrationsEndpoints();
 app.MapHub<OperationsHub>("/hubs/operations");
 
 app.Run();
