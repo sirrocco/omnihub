@@ -31,12 +31,10 @@ Create `src/Connectors/OmniHub.Connectors.{Vendor}/OmniHub.Connectors.{Vendor}.c
 src/Connectors/OmniHub.Connectors.{Vendor}/
 ├── OmniHub.Connectors.{Vendor}.csproj
 ├── {Vendor}ConnectorRegistration.cs        # ONLY public class (DI + Resilience wiring)
-├── {Vendor}Options.cs                      # internal: base URL, timeouts, quota defaults
-├── Auth/
-│   └── {Vendor}AuthHandler.cs              # internal DelegatingHandler (per-tenant OAuth/API key)
+├── {Vendor}Options.cs                      # internal: platform-wide defaults ONLY (API version, timeouts, quota defaults — NEVER per-tenant store URLs/tokens!)
 ├── Http/
 │   ├── {Vendor}JsonContext.cs              # internal [JsonSerializable] source-gen context
-│   ├── {Vendor}RateLimiter.cs              # internal per-(TenantId, ChannelId) PartitionedRateLimiter
+│   ├── {Vendor}RateLimiter.cs              # internal per-(TenantId, ChannelAccountId) PartitionedRateLimiter
 │   └── VendorDtos.cs                       # internal raw vendor request/response models
 ├── Mapping/
 │   └── {Vendor}Mapper.cs                   # internal static mappers -> Connectors.Sdk canonical types
@@ -47,7 +45,16 @@ src/Connectors/OmniHub.Connectors.{Vendor}/
 
 ---
 
-## 3. Implement Strict Information Hiding (APOSD Ch. 5)
+## 3. Multi-Tenant Credential & Store Resolution (*Secure by Design* + APOSD)
+- **NEVER put per-tenant store URLs, OAuth/API access tokens, or webhook secrets in global `appsettings.json` / `IOptions<T>`** — OmniHub must support unlimited stores/accounts per tenant across all tenants simultaneously.
+- Always inject **`IChannelAccountConfigResolver`** from `OmniHub.Connectors.Sdk` and resolve the exact `(tenantId, channelId, channelAccountId)` `ChannelAccountConfig` dynamically per operation.
+- Validate `account.BaseUrl` through **`OutboundUrlValidator.ValidateAndParse(...)`** before sending requests (prevents SSRF against cloud metadata / private ranges).
+- Attach each store's auth header (`X-Shopify-Access-Token`, `Authorization: Bearer ...`) strictly on the per-request `HttpRequestMessage` so Tenant A's credentials can never bleed into Tenant B's requests.
+- **Never branch on Shadow Mode inside connectors:** Shadow Mode (`TenantExecutionMode.Shadow`) is enforced uniformly at the SDK policy boundary (`ExecutionModeListingPublisher` / `ExecutionModeCarrierGateway`).
+
+---
+
+## 4. Implement Strict Information Hiding (APOSD Ch. 5)
 - Mark **every** DTO, mapper, HTTP client, auth handler, and adapter class `internal sealed`.
 - Expose **only** `public static class {Vendor}ConnectorRegistration` with `Add{Vendor}Connector(this IServiceCollection services, IConfiguration config)`.
 - Use `System.Text.Json` source generation (`[JsonSourceGenerationOptions]`) in `{Vendor}JsonContext` for all vendor payload serialization—never reflection-based deserialization on bulk order or catalog feeds.

@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http.Resilience;
-using Microsoft.Extensions.Options;
 using OmniHub.Connectors.Sdk;
 
 namespace OmniHub.Connectors.Shopify;
@@ -17,14 +16,8 @@ public static class ShopifyConnectorRegistration
     {
         services.Configure<ShopifyOptions>(configuration.GetSection(ShopifyOptions.SectionName));
         services.AddSingleton<ShopifyRateLimiter>();
-        services.AddTransient<ShopifyAuthHandler>();
 
-        var clientBuilder = services.AddHttpClient(ReadClientName, (sp, client) =>
-        {
-            var opts = sp.GetRequiredService<IOptions<ShopifyOptions>>().Value;
-            client.BaseAddress = OutboundUrlValidator.ValidateAndParse(opts.ShopBaseUrl, opts.AllowLocalEndpoints);
-        })
-        .AddHttpMessageHandler<ShopifyAuthHandler>();
+        var clientBuilder = services.AddHttpClient(ReadClientName);
 
         if (primaryHandlerFactory is not null)
         {

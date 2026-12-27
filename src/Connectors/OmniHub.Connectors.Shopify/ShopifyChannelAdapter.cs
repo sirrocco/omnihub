@@ -49,26 +49,27 @@ internal static class ShopifyMapper
 
 internal sealed class ShopifyChannelAdapter(
     IHttpClientFactory httpClientFactory,
+    IChannelAccountConfigResolver configResolver,
     ShopifyRateLimiter rateLimiter,
     IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher
 {
     public string ChannelId => ShopifyMapper.Channel;
 
-    public Task<CanonicalOrderEvent> ParseWebhookAsync(
+    public async Task<CanonicalOrderEvent> ParseWebhookAsync(
         TenantId tenantId,
         string channelAccountId,
         ReadOnlyMemory<byte> rawBody,
         string signatureHeader,
         CancellationToken ct = default)
     {
-        var secret = options.Value.WebhookSecret;
-        if (string.IsNullOrWhiteSpace(secret))
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(account.WebhookSecret))
         {
-            throw new UnauthorizedAccessException("Shopify webhook secret is not configured.");
+            throw new UnauthorizedAccessException("Shopify webhook secret is not configured for this store account.");
         }
 
         // Shopify signs webhook bodies using Base64-encoded HMAC-SHA256 in X-Shopify-Hmac-Sha256.
-        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), rawBody.Span);
+        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(account.WebhookSecret), rawBody.Span);
         byte[] providedHash;
         try
         {
@@ -88,7 +89,7 @@ internal sealed class ShopifyChannelAdapter(
         var dto = JsonSerializer.Deserialize(rawBody.Span, ShopifyJsonContext.Default.ShopifyOrderDto)
             ?? throw new InvalidOperationException("Failed to deserialize Shopify webhook order payload.");
 
-        return Task.FromResult(ShopifyMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span)));
+        return ShopifyMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span));
     }
 
     public async Task<OrderPollPage> PollOrdersSinceAsync(
@@ -97,16 +98,22 @@ internal sealed class ShopifyChannelAdapter(
         SyncCursor cursor,
         CancellationToken ct = default)
     {
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+        var baseUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
+
         using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
             throw new InvalidOperationException("Per-tenant Shopify rate limit exceeded while polling orders.");
         }
 
-        var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
-        var path = $"/admin/api/{options.Value.ApiVersion}/orders.json?status=any&limit=50&order=updated_at+asc&updated_at_min={Uri.EscapeDataString(cursor.Value)}";
+        var requestUri = new Uri(
+            baseUri,
+            $"/admin/api/{options.Value.ApiVersion}/orders.json?status=any&limit=50&order=updated_at+asc&updated_at_min={Uri.EscapeDataString(cursor.Value)}");
 
-        using var response = await client.GetAsync(new Uri(path, UriKind.Relative), ct).ConfigureAwait(false);
+        var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
+        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, account.AccessToken);
+        using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
         var parsed = await response.Content.ReadFromJsonAsync(ShopifyJsonContext.Default.ShopifyOrdersListResponse, ct)
@@ -119,7 +126,7 @@ internal sealed class ShopifyChannelAdapter(
         return new OrderPollPage(canonical, new SyncCursor(nextCursor));
     }
 
-    public Task<ListingSyncOutcome> PushStockAsync(
+    public async Task<ListingSyncOutcome> PushStockAsync(
         TenantId tenantId,
         string channelAccountId,
         string externalListingId,
@@ -128,27 +135,32 @@ internal sealed class ShopifyChannelAdapter(
     {
         if (!long.TryParse(externalListingId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var inventoryItemId))
         {
-            return Task.FromResult<ListingSyncOutcome>(new ListingSyncOutcome.RejectedPermanent(
+            return new ListingSyncOutcome.RejectedPermanent(
                 ConnectorErrorCode.ValidationFailed,
-                "Shopify inventory item ID must be numeric."));
+                "Shopify inventory item ID must be numeric.");
         }
 
-        var body = new ShopifyInventorySetRequest(
-            options.Value.DefaultLocationId,
-            inventoryItemId,
-            Math.Max(0, availableQty));
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+        if (account.Settings is null ||
+            !account.Settings.TryGetValue("locationId", out var rawLocationId) ||
+            !long.TryParse(rawLocationId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var locationId))
+        {
+            return new ListingSyncOutcome.RejectedPermanent(
+                ConnectorErrorCode.ValidationFailed,
+                "Shopify store account is missing a valid numeric 'locationId' setting.");
+        }
 
-        return SendUpdateAsync(
-            tenantId,
-            channelAccountId,
+        var body = new ShopifyInventorySetRequest(locationId, inventoryItemId, Math.Max(0, availableQty));
+        return await SendUpdateAsync(
+            account,
             HttpMethod.Post,
             $"/admin/api/{options.Value.ApiVersion}/inventory_levels/set.json",
             body,
             ShopifyJsonContext.Default.ShopifyInventorySetRequest,
-            ct);
+            ct).ConfigureAwait(false);
     }
 
-    public Task<ListingSyncOutcome> PushPriceAsync(
+    public async Task<ListingSyncOutcome> PushPriceAsync(
         TenantId tenantId,
         string channelAccountId,
         string externalListingId,
@@ -158,25 +170,25 @@ internal sealed class ShopifyChannelAdapter(
     {
         if (!long.TryParse(externalListingId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var variantId))
         {
-            return Task.FromResult<ListingSyncOutcome>(new ListingSyncOutcome.RejectedPermanent(
+            return new ListingSyncOutcome.RejectedPermanent(
                 ConnectorErrorCode.ValidationFailed,
-                "Shopify variant ID must be numeric."));
+                "Shopify variant ID must be numeric.");
         }
 
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
         var body = new ShopifyVariantPriceUpdateRequest(
             new ShopifyVariantPriceBody(variantId, price.ToString("F2", CultureInfo.InvariantCulture)));
 
-        return SendUpdateAsync(
-            tenantId,
-            channelAccountId,
+        return await SendUpdateAsync(
+            account,
             HttpMethod.Put,
             $"/admin/api/{options.Value.ApiVersion}/variants/{variantId}.json",
             body,
             ShopifyJsonContext.Default.ShopifyVariantPriceUpdateRequest,
-            ct);
+            ct).ConfigureAwait(false);
     }
 
-    public Task<ListingSyncOutcome> PushTrackingAsync(
+    public async Task<ListingSyncOutcome> PushTrackingAsync(
         TenantId tenantId,
         string channelAccountId,
         string externalOrderId,
@@ -184,31 +196,32 @@ internal sealed class ShopifyChannelAdapter(
         string trackingNumber,
         CancellationToken ct = default)
     {
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
         var body = new ShopifyCreateFulfillmentRequest(
             new ShopifyFulfillmentBody(
                 NotifyCustomer: true,
                 new ShopifyFulfillmentTrackingInfo(carrierCode, trackingNumber)));
 
-        return SendUpdateAsync(
-            tenantId,
-            channelAccountId,
+        return await SendUpdateAsync(
+            account,
             HttpMethod.Post,
             $"/admin/api/{options.Value.ApiVersion}/orders/{Uri.EscapeDataString(externalOrderId)}/fulfillments.json",
             body,
             ShopifyJsonContext.Default.ShopifyCreateFulfillmentRequest,
-            ct);
+            ct).ConfigureAwait(false);
     }
 
     private async Task<ListingSyncOutcome> SendUpdateAsync<TBody>(
-        TenantId tenantId,
-        string channelAccountId,
+        ChannelAccountConfig account,
         HttpMethod method,
         string relativePath,
         TBody body,
         JsonTypeInfo<TBody> jsonTypeInfo,
         CancellationToken ct)
     {
-        using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+        var baseUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
+
+        using var lease = await rateLimiter.AcquireAsync(account.TenantId, account.ChannelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
             lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter);
@@ -216,10 +229,8 @@ internal sealed class ShopifyChannelAdapter(
         }
 
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
-        using var request = new HttpRequestMessage(method, new Uri(relativePath, UriKind.Relative))
-        {
-            Content = JsonContent.Create(body, jsonTypeInfo),
-        };
+        using var request = CreateAuthenticatedRequest(method, new Uri(baseUri, relativePath), account.AccessToken);
+        request.Content = JsonContent.Create(body, jsonTypeInfo);
 
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
 
@@ -237,5 +248,17 @@ internal sealed class ShopifyChannelAdapter(
                 ConnectorErrorCode.ValidationFailed,
                 $"Shopify rejected request with status {(int)response.StatusCode}."),
         };
+    }
+
+    private static HttpRequestMessage CreateAuthenticatedRequest(HttpMethod method, Uri requestUri, string accessToken)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            throw new UnauthorizedAccessException("Shopify store account access token is not configured.");
+        }
+
+        var request = new HttpRequestMessage(method, requestUri);
+        request.Headers.Add("X-Shopify-Access-Token", accessToken);
+        return request;
     }
 }

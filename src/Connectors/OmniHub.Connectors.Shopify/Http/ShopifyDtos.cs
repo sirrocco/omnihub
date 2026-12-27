@@ -2,16 +2,16 @@ using System.Text.Json.Serialization;
 
 namespace OmniHub.Connectors.Shopify;
 
+/// <summary>
+/// Connector-wide platform defaults only. Per-tenant shop URLs, access tokens,
+/// webhook secrets, and location IDs are resolved dynamically via IChannelAccountConfigResolver.
+/// </summary>
 internal sealed class ShopifyOptions
 {
     public const string SectionName = "Connectors:Shopify";
 
-    public string ShopBaseUrl { get; set; } = "https://example.myshopify.com";
-    public bool AllowLocalEndpoints { get; set; }
     public string ApiVersion { get; set; } = "2026-01";
-    public string AccessToken { get; set; } = string.Empty;
-    public string WebhookSecret { get; set; } = string.Empty;
-    public long DefaultLocationId { get; set; } = 1;
+    public bool AllowLocalEndpoints { get; set; }
 
     // Shopify REST Admin API default leaky bucket: 40 burst, 2 req/sec per store.
     public int RateLimitPermitLimit { get; set; } = 40;
