@@ -1,7 +1,10 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using OmniHub.Inventory.Contracts;
+using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
 
 namespace OmniHub.Inventory.Module;
@@ -18,6 +21,69 @@ public static class InventoryModule
 
     public static IEndpointRouteBuilder MapInventoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        var group = endpoints.MapGroup("/api/inventory");
+
+        group.MapPost("/receive", async (ReceiveRequest req, ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
+        {
+            await ledger.ReceiveAsync(
+                new ReceiveInventoryCommand(
+                    tenant.TenantId,
+                    req.WarehouseId,
+                    req.BinId,
+                    req.SkuId,
+                    req.Quantity,
+                    req.UnitCost,
+                    req.Currency,
+                    req.IdempotencyKey,
+                    req.BatchNumber,
+                    req.ExpiryDate,
+                    req.PurchaseOrderId), ct).ConfigureAwait(false);
+            return TypedResults.NoContent();
+        });
+
+        group.MapPost("/adjust", async (AdjustRequest req, ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
+        {
+            await ledger.AdjustAsync(
+                new AdjustInventoryCommand(
+                    tenant.TenantId,
+                    req.WarehouseId,
+                    req.SkuId,
+                    req.DeltaQuantity,
+                    req.Reason,
+                    req.IdempotencyKey), ct).ConfigureAwait(false);
+            return TypedResults.NoContent();
+        });
+
+        group.MapGet("/balances/{warehouseId:guid}/{skuId:guid}", async (
+            Guid warehouseId,
+            Guid skuId,
+            ITenantContext tenant,
+            IInventoryLedger ledger,
+            CancellationToken ct) =>
+        {
+            var balance = await ledger.GetBalanceAsync(tenant.TenantId, warehouseId, skuId, ct).ConfigureAwait(false);
+            return balance is null ? Results.NotFound() : TypedResults.Ok(balance);
+        });
+
         return endpoints;
     }
+
+    private sealed record ReceiveRequest(
+        Guid WarehouseId,
+        Guid BinId,
+        Guid SkuId,
+        long Quantity,
+        decimal UnitCost,
+        string Currency,
+        string IdempotencyKey,
+        string? BatchNumber = null,
+        DateOnly? ExpiryDate = null,
+        Guid? PurchaseOrderId = null);
+
+    private sealed record AdjustRequest(
+        Guid WarehouseId,
+        Guid SkuId,
+        long DeltaQuantity,
+        string Reason,
+        string IdempotencyKey);
 }

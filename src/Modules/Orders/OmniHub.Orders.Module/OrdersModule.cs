@@ -1,7 +1,10 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using OmniHub.Orders.Contracts;
+using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
 
 namespace OmniHub.Orders.Module;
@@ -18,6 +21,72 @@ public static class OrdersModule
 
     public static IEndpointRouteBuilder MapOrdersEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        var group = endpoints.MapGroup("/api/orders");
+
+        group.MapGet("/", async (string? status, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
+            TypedResults.Ok(await orders.ListOrdersAsync(tenant.TenantId, status, ct).ConfigureAwait(false)));
+
+        group.MapGet("/{orderId:guid}", async (Guid orderId, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
+        {
+            var detail = await orders.GetOrderAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false);
+            return detail is null ? Results.NotFound() : TypedResults.Ok(detail);
+        });
+
+        group.MapPost("/ingest", async (IngestOrderRequest req, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
+        {
+            var result = await orders.IngestAsync(
+                new IngestOrderCommand(tenant.TenantId, req.ChannelId, req.ExternalOrderId, req.WarehouseId, req.Lines), ct)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(result);
+        });
+
+        group.MapPost("/{orderId:guid}/pick", async (
+            Guid orderId,
+            PickLineRequest req,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            var result = await orders.CommitPickLineAsync(
+                new CommitOrderPickCommand(tenant.TenantId, orderId, req.BinId, req.SkuId, req.Quantity, req.IdempotencyKey, req.UseFefo), ct)
+                .ConfigureAwait(false);
+            return TypedResults.Ok(result);
+        });
+
+        group.MapPost("/{orderId:guid}/cancel", async (
+            Guid orderId,
+            CancelOrderRequest req,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            await orders.CancelAsync(tenant.TenantId, orderId, req.IdempotencyKey, ct).ConfigureAwait(false);
+            return TypedResults.NoContent();
+        });
+
+        group.MapPost("/{orderId:guid}/shipment", async (
+            Guid orderId,
+            AttachShipmentRequest req,
+            ITenantContext tenant,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            await orders.AttachShipmentAsync(tenant.TenantId, orderId, req.CarrierCode, req.TrackingNumber, ct).ConfigureAwait(false);
+            return TypedResults.NoContent();
+        });
+
         return endpoints;
     }
+
+    private sealed record IngestOrderRequest(
+        string ChannelId,
+        string ExternalOrderId,
+        Guid WarehouseId,
+        IReadOnlyList<IngestOrderLine> Lines);
+
+    private sealed record PickLineRequest(Guid BinId, Guid SkuId, long Quantity, string IdempotencyKey, bool UseFefo = false);
+
+    private sealed record CancelOrderRequest(string IdempotencyKey);
+
+    private sealed record AttachShipmentRequest(string CarrierCode, string TrackingNumber);
 }
