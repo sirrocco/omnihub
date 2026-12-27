@@ -479,15 +479,17 @@ internal sealed class PostgresChannelAccountStore(
             row.Enabled,
             new DateTimeOffset(DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc)));
 
-    private sealed record AccountSummaryRow(
-        string ChannelId,
-        string AccountId,
-        string DisplayName,
-        string BaseUrl,
-        string SettingsJson,
-        string[]? SecretKeys,
-        bool Enabled,
-        DateTime UpdatedAt);
+    private sealed class AccountSummaryRow
+    {
+        public string ChannelId { get; set; } = string.Empty;
+        public string AccountId { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string BaseUrl { get; set; } = string.Empty;
+        public string SettingsJson { get; set; } = "{}";
+        public string[]? SecretKeys { get; set; }
+        public bool Enabled { get; set; }
+        public DateTime UpdatedAt { get; set; }
+    }
 
     private sealed record AccountFullRow(
         string BaseUrl,
