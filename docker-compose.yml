@@ -37,6 +37,15 @@ services:
       timeout: 3s
       retries: 10
 
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+    container_name: omnihub-aspire-dashboard
+    ports:
+      - "18888:18888"
+      - "4317:18889"
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+
   # Optional Phase 5 live webstore demo: `podman compose --profile demo up --build` (or `docker compose --profile demo up --build`)
   vendure:
     build:
