@@ -29,6 +29,7 @@ Thumbs.db
 ## Secrets & local env
 .env
 .env.*
+.certs/
 appsettings.Local.json
 appsettings.Development.local.json
 *.sqlite
