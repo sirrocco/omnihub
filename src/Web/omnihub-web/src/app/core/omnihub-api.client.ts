@@ -1,0 +1,121 @@
+import { Injectable, inject } from '@angular/core';
+import { HttpClient, HttpParams } from '@angular/common/http';
+import { Observable } from 'rxjs';
+
+export interface SkuDto {
+  skuId: string;
+  skuCode: string;
+  name: string;
+  barcode?: string | null;
+  isBundle: boolean;
+}
+
+export interface ChannelListingDto {
+  listingId: string;
+  channelId: string;
+  externalListingId: string;
+  externalSku: string;
+  skuId: string;
+  packMultiplier: number;
+  price: number;
+  currency: string;
+}
+
+export interface InventoryBalanceSnapshot {
+  tenantId: { value: string };
+  warehouseId: string;
+  skuId: string;
+  onHandQty: number;
+  reservedQty: number;
+  availableQty: number;
+  version: number;
+}
+
+export interface OrderSummaryDto {
+  orderId: string;
+  channelId: string;
+  externalOrderId: string;
+  warehouseId: string;
+  status: string;
+  statusReason?: string | null;
+  trackingNumber?: string | null;
+  createdAt: string;
+}
+
+export interface OrderResolvedLineDto {
+  skuId: string;
+  quantity: number;
+  pickedQty: number;
+}
+
+export interface OrderDetailDto extends OrderSummaryDto {
+  carrierCode?: string | null;
+  resolvedLines: OrderResolvedLineDto[];
+}
+
+export interface CommitOrderPickResult {
+  alreadyCommitted: boolean;
+  orderStatus: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class OmniHubApiClient {
+  private readonly http = inject(HttpClient);
+
+  listSkus(): Observable<SkuDto[]> {
+    return this.http.get<SkuDto[]>('/api/catalog/skus');
+  }
+
+  upsertSku(body: { skuCode: string; name: string; barcode?: string; isBundle?: boolean }): Observable<SkuDto> {
+    return this.http.post<SkuDto>('/api/catalog/skus', body);
+  }
+
+  upsertListing(body: {
+    channelId: string;
+    externalListingId: string;
+    externalSku: string;
+    skuId: string;
+    packMultiplier: number;
+    price: number;
+    currency: string;
+  }): Observable<ChannelListingDto> {
+    return this.http.post<ChannelListingDto>('/api/catalog/listings', body);
+  }
+
+  receiveStock(body: {
+    warehouseId: string;
+    binId: string;
+    skuId: string;
+    quantity: number;
+    unitCost: number;
+    currency: string;
+    idempotencyKey: string;
+    batchNumber?: string;
+  }): Observable<void> {
+    return this.http.post<void>('/api/inventory/receive', body);
+  }
+
+  getBalance(warehouseId: string, skuId: string): Observable<InventoryBalanceSnapshot> {
+    return this.http.get<InventoryBalanceSnapshot>(`/api/inventory/balances/${warehouseId}/${skuId}`);
+  }
+
+  listOrders(status?: string): Observable<OrderSummaryDto[]> {
+    const params = status && status !== 'ALL' ? new HttpParams().set('status', status) : undefined;
+    return this.http.get<OrderSummaryDto[]>('/api/orders', { params });
+  }
+
+  getOrder(orderId: string): Observable<OrderDetailDto> {
+    return this.http.get<OrderDetailDto>(`/api/orders/${orderId}`);
+  }
+
+  commitPick(
+    orderId: string,
+    body: { binId: string; skuId: string; quantity: number; idempotencyKey: string }
+  ): Observable<CommitOrderPickResult> {
+    return this.http.post<CommitOrderPickResult>(`/api/orders/${orderId}/pick`, body);
+  }
+
+  attachShipment(orderId: string, body: { carrierCode: string; trackingNumber: string }): Observable<void> {
+    return this.http.post<void>(`/api/orders/${orderId}/shipment`, body);
+  }
+}

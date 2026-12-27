@@ -1,0 +1,20 @@
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <strong>OmniHub</strong>
+      <span class="tenant-pill">{{ session.workspaceHost() }}</span>
+    </div>
+    <nav aria-label="Main navigation">
+      <a routerLink="/orders" routerLinkActive="active">Orders (OMS)</a>
+      <a routerLink="/packing" routerLinkActive="active">Packing Station (WMS)</a>
+      <a routerLink="/inventory" routerLinkActive="active">Inventory &amp; Ledger</a>
+      <a routerLink="/catalog" routerLinkActive="active">Catalog &amp; Listings</a>
+    </nav>
+    <div class="sidebar-footer">
+      <small>Cell: <code>{{ session.cellId() }}</code></small>
+    </div>
+  </aside>
+  <main class="content">
+    <router-outlet />
+  </main>
+</div>
