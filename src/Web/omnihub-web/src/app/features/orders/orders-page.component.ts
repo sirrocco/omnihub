@@ -88,7 +88,13 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
             <h3>Resolved Fulfillment Lines</h3>
             <ul>
               @for (line of detail.resolvedLines; track line.skuId) {
-                <li><code>{{ line.skuId }}</code> — Picked {{ line.pickedQty }} / {{ line.quantity }}</li>
+                <li>
+                  <strong>{{ line.productName || line.skuCode || line.skuId }}</strong>
+                  @if (line.skuCode) {
+                    <code style="margin-left: 0.4rem;">{{ line.skuCode }}</code>
+                  }
+                  — Picked {{ line.pickedQty }} / {{ line.quantity }}
+                </li>
               } @empty {
                 <li class="muted">No resolved leaf SKUs yet. Map missing SKUs in Catalog, then click Retry Allocation.</li>
               }

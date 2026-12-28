@@ -46,6 +46,8 @@ export interface OrderResolvedLineDto {
   skuId: string;
   quantity: number;
   pickedQty: number;
+  skuCode?: string | null;
+  productName?: string | null;
 }
 
 export interface OrderDetailDto extends OrderSummaryDto {

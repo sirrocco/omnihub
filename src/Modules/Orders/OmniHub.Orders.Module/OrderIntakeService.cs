@@ -384,7 +384,7 @@ internal sealed class OrderIntakeService(
             return null;
         }
 
-        var lines = (await conn.QueryAsync<OrderResolvedLineDto>(
+        var rawLines = (await conn.QueryAsync<ResolvedLineRow>(
             new CommandDefinition(
                 """
                 SELECT sku_id AS SkuId, quantity AS Quantity, picked_qty AS PickedQty
@@ -394,6 +394,18 @@ internal sealed class OrderIntakeService(
                 """,
                 new { TenantId = tenantId.Value, OrderId = orderId },
                 cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+        var skuLookup = rawLines.Length > 0
+            ? await catalogService.GetSkusByIdsAsync(tenantId, rawLines.Select(l => l.SkuId).ToArray(), ct).ConfigureAwait(false)
+            : new Dictionary<Guid, SkuDto>();
+
+        var lines = rawLines
+            .Select(l =>
+            {
+                skuLookup.TryGetValue(l.SkuId, out var sku);
+                return new OrderResolvedLineDto(l.SkuId, l.Quantity, l.PickedQty, sku?.SkuCode, sku?.Name);
+            })
+            .ToArray();
 
         return new OrderDetailDto(
             order.OrderId,
@@ -633,6 +645,8 @@ internal sealed class OrderIntakeService(
     private sealed record ExistingOrderRow(Guid OrderId, string Status, string? StatusReason);
 
     private sealed record RawOrderLineRow(string ExternalSku, long Quantity);
+
+    private sealed record ResolvedLineRow(Guid SkuId, long Quantity, long PickedQty);
 
     private sealed record OrderHeaderRow(
         Guid OrderId,

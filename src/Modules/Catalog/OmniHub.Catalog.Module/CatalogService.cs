@@ -320,6 +320,38 @@ internal sealed class CatalogService(
         return [.. rows];
     }
 
+    public async Task<IReadOnlyDictionary<Guid, SkuDto>> GetSkusByIdsAsync(
+        TenantId tenantId,
+        IReadOnlyList<Guid> skuIds,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        ArgumentNullException.ThrowIfNull(skuIds);
+        var distinct = skuIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+        if (distinct.Length == 0)
+        {
+            return new Dictionary<Guid, SkuDto>();
+        }
+
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var rows = await conn.QueryAsync<SkuDto>(
+            new CommandDefinition(
+                """
+                SELECT sku_id AS SkuId, sku_code AS SkuCode, name AS Name, barcode AS Barcode, is_bundle AS IsBundle
+                FROM catalog_skus
+                WHERE tenant_id = @TenantId
+                  AND sku_id = ANY(@SkuIds);
+                """,
+                new { TenantId = tenantId.Value, SkuIds = distinct },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return rows.ToDictionary(r => r.SkuId);
+    }
+
     public async Task<ChannelListingImportResult> ImportChannelListingsAsync(
         ImportChannelListingsCommand command,
         CancellationToken ct = default)

@@ -24,7 +24,12 @@ public sealed record CommitOrderPickCommand(
 
 public sealed record CommitOrderPickResult(bool AlreadyCommitted, string OrderStatus);
 
-public sealed record OrderResolvedLineDto(Guid SkuId, long Quantity, long PickedQty);
+public sealed record OrderResolvedLineDto(
+    Guid SkuId,
+    long Quantity,
+    long PickedQty,
+    string? SkuCode = null,
+    string? ProductName = null);
 
 public sealed record OrderDetailDto(
     Guid OrderId,
