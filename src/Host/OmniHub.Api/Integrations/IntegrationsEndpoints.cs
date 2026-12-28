@@ -190,61 +190,80 @@ internal static class IntegrationsEndpoints
 
             var accountId = string.IsNullOrWhiteSpace(req?.ChannelAccountId) ? "default" : req.ChannelAccountId.Trim();
             var since = string.IsNullOrWhiteSpace(req?.SinceIso)
-                ? timeProvider.GetUtcNow().AddDays(-7).ToString("O")
+                ? timeProvider.GetUtcNow().AddHours(-24).ToString("O")
                 : req.SinceIso.Trim();
             var warehouseId = req?.WarehouseId is { } wid && wid != Guid.Empty ? wid : DefaultWarehouseId;
 
-            var page = await provider.PollOrdersSinceAsync(tenant.TenantId, accountId, new SyncCursor(since), ct)
-                .ConfigureAwait(false);
-
+            var fetchedTotal = 0;
             var ingested = 0;
             var duplicates = 0;
             var unmapped = 0;
             var reserved = 0;
             var backordered = 0;
+            var cursor = new SyncCursor(since);
 
-            foreach (var order in page.Orders)
+            for (var pageIndex = 0; pageIndex < 10; pageIndex++)
             {
-                var result = await orderIntake.IngestAsync(ToIngestOrderCommand(order, warehouseId), ct)
+                var page = await provider.PollOrdersSinceAsync(tenant.TenantId, accountId, cursor, ct)
                     .ConfigureAwait(false);
 
-                var finalStatus = result.Status;
-                if (result.AlreadyIngested || order.IsCancelled || order.IsFulfilled)
+                if (page.Orders.Count == 0)
                 {
-                    var lifecycle = await orderIntake.SyncExternalLifecycleAsync(
-                        ToLifecycleCommand(order, webhookTopic: null), ct).ConfigureAwait(false);
-                    if (lifecycle.Status is not null)
+                    break;
+                }
+
+                fetchedTotal += page.Orders.Count;
+
+                foreach (var order in page.Orders)
+                {
+                    var result = await orderIntake.IngestAsync(ToIngestOrderCommand(order, warehouseId), ct)
+                        .ConfigureAwait(false);
+
+                    var finalStatus = result.Status;
+                    if (result.AlreadyIngested || order.IsCancelled || order.IsFulfilled)
                     {
-                        finalStatus = lifecycle.Status;
+                        var lifecycle = await orderIntake.SyncExternalLifecycleAsync(
+                            ToLifecycleCommand(order, webhookTopic: null), ct).ConfigureAwait(false);
+                        if (lifecycle.Status is not null)
+                        {
+                            finalStatus = lifecycle.Status;
+                        }
+                    }
+
+                    if (result.AlreadyIngested)
+                    {
+                        duplicates++;
+                    }
+                    else
+                    {
+                        ingested++;
+                    }
+
+                    switch (finalStatus)
+                    {
+                        case "RESERVED": reserved++; break;
+                        case "UNMAPPED": unmapped++; break;
+                        case "BACKORDERED": backordered++; break;
                     }
                 }
 
-                if (result.AlreadyIngested)
+                if (page.Orders.Count < 50 || string.Equals(page.NextCursor.Value, cursor.Value, StringComparison.Ordinal))
                 {
-                    duplicates++;
-                }
-                else
-                {
-                    ingested++;
+                    break;
                 }
 
-                switch (finalStatus)
-                {
-                    case "RESERVED": reserved++; break;
-                    case "UNMAPPED": unmapped++; break;
-                    case "BACKORDERED": backordered++; break;
-                }
+                cursor = page.NextCursor;
             }
 
             return Results.Ok(new SyncOrdersResponse(
                 provider.ChannelId,
-                page.Orders.Count,
+                fetchedTotal,
                 ingested,
                 duplicates,
                 reserved,
                 unmapped,
                 backordered,
-                page.NextCursor.Value));
+                cursor.Value));
         });
 
         // Inbound marketplace webhooks: tenant + account are namespaced in the URL path (cell-ready)
