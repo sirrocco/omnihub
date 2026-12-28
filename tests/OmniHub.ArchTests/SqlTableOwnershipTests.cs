@@ -95,6 +95,76 @@ public sealed partial class SqlTableOwnershipTests
         Assert.True(violations.Count == 0, "Cross-module SQL table ownership violations detected:\n" + string.Join('\n', violations));
     }
 
+    [Fact]
+    public void Host_Projects_Must_Not_Contain_Sql_Migrations()
+    {
+        var repoRoot = FindRepoRoot();
+        var hostRoot = Path.Combine(repoRoot, "src", "Host");
+        Assert.True(Directory.Exists(hostRoot), $"Expected host directory at {hostRoot}");
+
+        var sqlFiles = Directory.EnumerateFiles(hostRoot, "*.sql", SearchOption.AllDirectories)
+            .Where(path =>
+                !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
+                !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .Select(path => Path.GetRelativePath(repoRoot, path))
+            .ToArray();
+
+        Assert.True(
+            sqlFiles.Length == 0,
+            "Host projects must not own SQL migrations (promote to a *.Module under src/Modules/):\n" + string.Join('\n', sqlFiles));
+    }
+
+    [Fact]
+    public void Every_DataPlane_Table_Must_Include_Direct_TenantId_Column()
+    {
+        var repoRoot = FindRepoRoot();
+        var modulesRoot = Path.Combine(repoRoot, "src", "Modules");
+        Assert.True(Directory.Exists(modulesRoot), $"Expected modules directory at {modulesRoot}");
+
+        var violations = new List<string>();
+
+        foreach (var moduleDir in Directory.EnumerateDirectories(modulesRoot))
+        {
+            var moduleName = Path.GetFileName(moduleDir);
+            if (string.Equals(moduleName, "ControlPlane", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var sqlFiles = Directory.EnumerateFiles(moduleDir, "*.sql", SearchOption.AllDirectories)
+                .Where(path =>
+                    !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) &&
+                    !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
+
+            foreach (var file in sqlFiles)
+            {
+                var content = File.ReadAllText(file);
+                foreach (Match match in CreateTablePattern().Matches(content))
+                {
+                    var tableName = match.Groups["table"].Value;
+                    var statement = match.Value;
+
+                    // Ignore partition child declarations (CREATE TABLE ... PARTITION OF ...) which inherit parent columns.
+                    if (statement.Contains("PARTITION OF", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!Regex.IsMatch(statement, @"\btenant_id\b", RegexOptions.IgnoreCase))
+                    {
+                        var relativePath = Path.GetRelativePath(repoRoot, file);
+                        violations.Add($"{relativePath}: table '{tableName}' is missing a direct 'tenant_id' column (ADR-005).");
+                    }
+                }
+            }
+        }
+
+        Assert.True(violations.Count == 0, "Cell-readiness SQL violations detected:\n" + string.Join('\n', violations));
+    }
+
+    [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?<table>[\w.]+)\s*[^;]*;", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex CreateTablePattern();
+
     private static string FindRepoRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);
