@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace OmniHub.Connectors.Shopify;
@@ -21,12 +23,12 @@ internal sealed class ShopifyOptions
 
 internal sealed record ShopifyOrderLineDto(
     [property: JsonPropertyName("sku")] string? Sku,
-    [property: JsonPropertyName("variant_id")] long? VariantId,
+    [property: JsonPropertyName("variant_id"), JsonConverter(typeof(FlexibleStringIdConverter))] string? VariantId,
     [property: JsonPropertyName("quantity")] long Quantity,
     [property: JsonPropertyName("price")] string Price);
 
 internal sealed record ShopifyOrderDto(
-    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("id"), JsonConverter(typeof(FlexibleStringIdConverter))] string Id,
     [property: JsonPropertyName("name")] string? Name,
     [property: JsonPropertyName("currency")] string? Currency,
     [property: JsonPropertyName("updated_at")] string? UpdatedAt,
@@ -36,15 +38,15 @@ internal sealed record ShopifyOrdersListResponse(
     [property: JsonPropertyName("orders")] IReadOnlyList<ShopifyOrderDto> Orders);
 
 internal sealed record ShopifyProductVariantDto(
-    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("id"), JsonConverter(typeof(FlexibleStringIdConverter))] string Id,
     [property: JsonPropertyName("title")] string? Title,
     [property: JsonPropertyName("sku")] string? Sku,
     [property: JsonPropertyName("price")] string Price,
-    [property: JsonPropertyName("inventory_item_id")] long InventoryItemId,
+    [property: JsonPropertyName("inventory_item_id"), JsonConverter(typeof(FlexibleStringIdConverter))] string InventoryItemId,
     [property: JsonPropertyName("inventory_quantity")] long? InventoryQuantity);
 
 internal sealed record ShopifyProductDto(
-    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("id"), JsonConverter(typeof(FlexibleStringIdConverter))] string Id,
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("variants")] IReadOnlyList<ShopifyProductVariantDto> Variants);
 
@@ -82,3 +84,31 @@ internal sealed record ShopifyCreateFulfillmentRequest(
 [JsonSerializable(typeof(ShopifyVariantPriceUpdateRequest))]
 [JsonSerializable(typeof(ShopifyCreateFulfillmentRequest))]
 internal sealed partial class ShopifyJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// Reads external Shopify IDs as opaque strings regardless of whether Shopify serializes them
+/// as JSON numbers (REST) or quoted strings / GIDs (test webhooks, GraphQL).
+/// </summary>
+internal sealed class FlexibleStringIdConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType switch
+        {
+            JsonTokenType.String => reader.GetString(),
+            JsonTokenType.Number => Encoding.UTF8.GetString(reader.ValueSpan),
+            JsonTokenType.Null => null,
+            _ => throw new JsonException($"Unexpected token {reader.TokenType} when reading external ID."),
+        };
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
+        }
+    }
+}

@@ -21,7 +21,7 @@ internal static class ShopifyMapper
         ShopifyOrderDto dto,
         string? rawPayload = null)
     {
-        var externalOrderId = dto.Id.ToString(CultureInfo.InvariantCulture);
+        var externalOrderId = dto.Id.Trim();
         var currency = !string.IsNullOrWhiteSpace(dto.Currency) && dto.Currency.Trim().Length == 3
             ? dto.Currency.Trim().ToUpperInvariant()
             : "USD";
@@ -31,7 +31,7 @@ internal static class ShopifyMapper
             {
                 var sku = !string.IsNullOrWhiteSpace(li.Sku)
                     ? li.Sku.Trim()
-                    : $"SHOPIFY-VAR-{li.VariantId?.ToString(CultureInfo.InvariantCulture) ?? "UNKNOWN"}";
+                    : $"SHOPIFY-VAR-{(!string.IsNullOrWhiteSpace(li.VariantId) ? li.VariantId.Trim() : "UNKNOWN")}";
                 var price = decimal.TryParse(li.Price, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
                     ? parsed
                     : 0m;
@@ -174,7 +174,7 @@ internal sealed class ShopifyChannelAdapter(
             {
                 var externalSku = !string.IsNullOrWhiteSpace(variant.Sku)
                     ? variant.Sku.Trim()
-                    : $"SHOPIFY-VAR-{variant.Id.ToString(CultureInfo.InvariantCulture)}";
+                    : $"SHOPIFY-VAR-{variant.Id.Trim()}";
 
                 var title = string.IsNullOrWhiteSpace(variant.Title) ||
                             string.Equals(variant.Title, "Default Title", StringComparison.OrdinalIgnoreCase)
@@ -186,7 +186,7 @@ internal sealed class ShopifyChannelAdapter(
                     : 0m;
 
                 listings.Add(new CanonicalChannelListing(
-                    ExternalListingId: variant.InventoryItemId.ToString(CultureInfo.InvariantCulture),
+                    ExternalListingId: variant.InventoryItemId.Trim(),
                     ExternalSku: externalSku,
                     Title: title,
                     Price: price,
@@ -194,15 +194,15 @@ internal sealed class ShopifyChannelAdapter(
                     ChannelStock: variant.InventoryQuantity,
                     Metadata: new Dictionary<string, string>(StringComparer.Ordinal)
                     {
-                        ["productId"] = product.Id.ToString(CultureInfo.InvariantCulture),
-                        ["variantId"] = variant.Id.ToString(CultureInfo.InvariantCulture),
-                        ["inventoryItemId"] = variant.InventoryItemId.ToString(CultureInfo.InvariantCulture),
+                        ["productId"] = product.Id.Trim(),
+                        ["variantId"] = variant.Id.Trim(),
+                        ["inventoryItemId"] = variant.InventoryItemId.Trim(),
                     }));
             }
         }
 
         var nextCursor = products.Count >= pageSize
-            ? new SyncCursor(products[^1].Id.ToString(CultureInfo.InvariantCulture))
+            ? new SyncCursor(products[^1].Id.Trim())
             : null;
 
         return new ChannelListingPage(listings, nextCursor);
