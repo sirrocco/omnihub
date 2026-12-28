@@ -8,6 +8,8 @@ namespace OmniHub.Api.Integrations;
 internal static class IntegrationsEndpoints
 {
     private const int MaxSyncPages = 50;
+    private const int MaxWebhookBodyBytes = 2 * 1024 * 1024;
+    private static readonly Guid DefaultWarehouseId = Guid.Parse("00000000-0000-0000-0000-000000000001");
 
     public static IEndpointRouteBuilder MapIntegrationsEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -205,6 +207,157 @@ internal static class IntegrationsEndpoints
                 importResult.UnmatchedListings));
         });
 
+        group.MapPost("/{channelId}/sync-orders", async (
+            string channelId,
+            SyncOrdersRequest? req,
+            ITenantContext tenant,
+            IEnumerable<IOrderProvider> providers,
+            IOrderIntake orderIntake,
+            TimeProvider timeProvider,
+            CancellationToken ct) =>
+        {
+            var normalizedChannel = channelId.Trim().ToLowerInvariant();
+            var provider = providers.FirstOrDefault(p =>
+                string.Equals(p.ChannelId, normalizedChannel, StringComparison.OrdinalIgnoreCase));
+
+            if (provider is null)
+            {
+                return Results.NotFound(new { error = $"Channel '{normalizedChannel}' does not support order polling." });
+            }
+
+            var accountId = string.IsNullOrWhiteSpace(req?.ChannelAccountId) ? "default" : req.ChannelAccountId.Trim();
+            var since = string.IsNullOrWhiteSpace(req?.SinceIso)
+                ? timeProvider.GetUtcNow().AddDays(-7).ToString("O")
+                : req.SinceIso.Trim();
+            var warehouseId = req?.WarehouseId is { } wid && wid != Guid.Empty ? wid : DefaultWarehouseId;
+
+            var page = await provider.PollOrdersSinceAsync(tenant.TenantId, accountId, new SyncCursor(since), ct)
+                .ConfigureAwait(false);
+
+            var ingested = 0;
+            var duplicates = 0;
+            var unmapped = 0;
+            var reserved = 0;
+            var backordered = 0;
+
+            foreach (var order in page.Orders)
+            {
+                var result = await orderIntake.IngestAsync(
+                    new IngestOrderCommand(
+                        tenant.TenantId,
+                        order.ChannelId,
+                        order.ExternalOrderId,
+                        warehouseId,
+                        order.Lines.Select(l => new IngestOrderLine(l.ExternalSku, l.Quantity, l.UnitPrice, l.Currency)).ToArray()),
+                    ct).ConfigureAwait(false);
+
+                if (result.AlreadyIngested)
+                {
+                    duplicates++;
+                }
+                else
+                {
+                    ingested++;
+                }
+
+                switch (result.Status)
+                {
+                    case "RESERVED": reserved++; break;
+                    case "UNMAPPED": unmapped++; break;
+                    case "BACKORDERED": backordered++; break;
+                }
+            }
+
+            return Results.Ok(new SyncOrdersResponse(
+                provider.ChannelId,
+                page.Orders.Count,
+                ingested,
+                duplicates,
+                reserved,
+                unmapped,
+                backordered,
+                page.NextCursor.Value));
+        });
+
+        // Inbound marketplace webhooks: tenant + account are namespaced in the URL path (cell-ready)
+        // and authenticated fail-closed by verifying the channel's HMAC signature against the stored secret.
+        endpoints.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
+            string channelId,
+            Guid tenantId,
+            string accountId,
+            HttpRequest httpRequest,
+            IEnumerable<IOrderProvider> providers,
+            IOrderIntake orderIntake,
+            CancellationToken ct) =>
+        {
+            if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(accountId))
+            {
+                return Results.BadRequest(new { error = "Valid tenantId and accountId are required." });
+            }
+
+            var normalizedChannel = channelId.Trim().ToLowerInvariant();
+            var provider = providers.FirstOrDefault(p =>
+                string.Equals(p.ChannelId, normalizedChannel, StringComparison.OrdinalIgnoreCase));
+
+            if (provider is null)
+            {
+                return Results.NotFound(new { error = $"Unknown webhook channel '{normalizedChannel}'." });
+            }
+
+            var signatureHeader = normalizedChannel switch
+            {
+                "shopify" => httpRequest.Headers["X-Shopify-Hmac-Sha256"].FirstOrDefault(),
+                "vendure" => httpRequest.Headers["X-Vendure-Signature"].FirstOrDefault(),
+                _ => httpRequest.Headers["X-Webhook-Signature"].FirstOrDefault(),
+            };
+
+            if (string.IsNullOrWhiteSpace(signatureHeader))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (httpRequest.ContentLength is > MaxWebhookBodyBytes)
+            {
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            }
+
+            using var buffer = new MemoryStream();
+            var chunk = new byte[8192];
+            int bytesRead;
+            while ((bytesRead = await httpRequest.Body.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + bytesRead > MaxWebhookBodyBytes)
+                {
+                    return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                }
+
+                buffer.Write(chunk, 0, bytesRead);
+            }
+
+            var canonical = await provider.ParseWebhookAsync(
+                new TenantId(tenantId),
+                accountId.Trim(),
+                buffer.ToArray(),
+                signatureHeader,
+                ct).ConfigureAwait(false);
+
+            var ingestResult = await orderIntake.IngestAsync(
+                new IngestOrderCommand(
+                    canonical.TenantId,
+                    canonical.ChannelId,
+                    canonical.ExternalOrderId,
+                    DefaultWarehouseId,
+                    canonical.Lines.Select(l => new IngestOrderLine(l.ExternalSku, l.Quantity, l.UnitPrice, l.Currency)).ToArray()),
+                ct).ConfigureAwait(false);
+
+            return Results.Ok(new
+            {
+                orderId = ingestResult.OrderId,
+                status = ingestResult.Status,
+                alreadyIngested = ingestResult.AlreadyIngested,
+            });
+        }).WithTags("Webhooks");
+
         return endpoints;
     }
 
@@ -276,4 +429,19 @@ internal static class IntegrationsEndpoints
         int RetriedOrdersCount,
         int AllocatedOrdersCount,
         IReadOnlyList<UnmatchedChannelListingDto> UnmatchedListings);
+
+    internal sealed record SyncOrdersRequest(
+        string? ChannelAccountId = null,
+        string? SinceIso = null,
+        Guid? WarehouseId = null);
+
+    internal sealed record SyncOrdersResponse(
+        string ChannelId,
+        int FetchedCount,
+        int IngestedCount,
+        int DuplicateCount,
+        int ReservedCount,
+        int UnmappedCount,
+        int BackorderedCount,
+        string NextCursor);
 }

@@ -113,6 +113,13 @@ import {
                         (click)="syncListings(acc.channelId, acc.accountId)">
                         {{ syncingKey() === acc.channelId + ':' + acc.accountId ? 'Syncing...' : 'Sync Listings' }}
                       </button>
+                      <button
+                        type="button"
+                        class="btn secondary"
+                        [disabled]="syncingOrdersKey() === acc.channelId + ':' + acc.accountId"
+                        (click)="syncOrders(acc.channelId, acc.accountId)">
+                        {{ syncingOrdersKey() === acc.channelId + ':' + acc.accountId ? 'Pulling...' : 'Sync Orders' }}
+                      </button>
                     }
                     <button type="button" class="btn secondary" (click)="deleteAccount(acc)">
                       Remove
@@ -274,6 +281,7 @@ export class IntegrationsPageComponent implements OnInit {
   readonly savingAccount = signal<boolean>(false);
 
   readonly syncingKey = signal<string | null>(null);
+  readonly syncingOrdersKey = signal<string | null>(null);
   readonly feedbackMessage = signal<string>('');
   readonly feedbackError = signal<boolean>(false);
   readonly lastSync = signal<SyncListingsResponse | null>(null);
@@ -458,6 +466,34 @@ export class IntegrationsPageComponent implements OnInit {
           this.feedbackError.set(true);
           this.feedbackMessage.set(
             err?.error?.title || err?.error?.error || `Failed to sync listings from ${channelId}/${accountId}.`
+          );
+        },
+      });
+  }
+
+  syncOrders(channelId: string, accountId: string): void {
+    const key = `${channelId}:${accountId}`;
+    this.syncingOrdersKey.set(key);
+    this.feedbackMessage.set('');
+    this.feedbackError.set(false);
+
+    this.api
+      .syncChannelOrders(channelId, { channelAccountId: accountId })
+      .subscribe({
+        next: (res) => {
+          this.syncingOrdersKey.set(null);
+          this.feedbackError.set(false);
+          this.feedbackMessage.set(
+            `Pulled ${res.fetchedCount} order(s) from ${res.channelId}/${accountId}: ` +
+              `${res.ingestedCount} new (${res.reservedCount} reserved, ${res.unmappedCount} unmapped, ${res.backorderedCount} backordered), ` +
+              `${res.duplicateCount} already ingested.`
+          );
+        },
+        error: (err) => {
+          this.syncingOrdersKey.set(null);
+          this.feedbackError.set(true);
+          this.feedbackMessage.set(
+            err?.error?.title || err?.error?.error || `Failed to pull orders from ${channelId}/${accountId}.`
           );
         },
       });

@@ -83,6 +83,17 @@ export interface SyncListingsResponse {
   unmatchedListings: UnmatchedChannelListingDto[];
 }
 
+export interface SyncOrdersResponse {
+  channelId: string;
+  fetchedCount: number;
+  ingestedCount: number;
+  duplicateCount: number;
+  reservedCount: number;
+  unmappedCount: number;
+  backorderedCount: number;
+  nextCursor: string;
+}
+
 export interface ChannelFieldDescriptorDto {
   key: string;
   label: string;
@@ -186,6 +197,13 @@ export class OmniHubApiClient {
     body: { channelAccountId?: string; createMissingSkus?: boolean; retryUnmappedOrders?: boolean }
   ): Observable<SyncListingsResponse> {
     return this.http.post<SyncListingsResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
+  }
+
+  syncChannelOrders(
+    channelId: string,
+    body: { channelAccountId?: string; sinceIso?: string }
+  ): Observable<SyncOrdersResponse> {
+    return this.http.post<SyncOrdersResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-orders`, body);
   }
 
   listChannelDescriptors(): Observable<ChannelDescriptorDto[]> {
