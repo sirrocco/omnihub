@@ -1,8 +1,11 @@
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using OmniHub.ControlPlane.Contracts;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
@@ -15,6 +18,8 @@ public static class ControlPlaneModule
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddControlPlaneMigrations(typeof(ControlPlaneModule).Assembly);
+        services.AddDataProtection().SetApplicationName("OmniHub");
+        services.AddSingleton<IConfigureOptions<KeyManagementOptions>, ConfigurePostgresDataProtectionKeys>();
         services.AddScoped<TenantDirectory>();
         services.AddScoped<ITenantDirectory>(sp => sp.GetRequiredService<TenantDirectory>());
         services.AddScoped<ITenantExecutionModeResolver>(sp => sp.GetRequiredService<TenantDirectory>());

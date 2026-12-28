@@ -128,20 +128,21 @@ internal sealed class CatalogService(
 
         var now = timeProvider.GetUtcNow();
         var listingId = Guid.CreateVersion7();
+        var accountId = string.IsNullOrWhiteSpace(command.ChannelAccountId) ? "default" : command.ChannelAccountId.Trim();
 
         await using var conn = await dbRouter.OpenConnectionAsync(command.TenantId, ct).ConfigureAwait(false);
         return await conn.QuerySingleAsync<ChannelListingDto>(
             new CommandDefinition(
                 """
                 INSERT INTO catalog_channel_listings (
-                    listing_id, tenant_id, channel_id, external_listing_id, external_sku,
+                    listing_id, tenant_id, channel_id, channel_account_id, external_listing_id, external_sku,
                     sku_id, pack_multiplier, price, currency, active, created_at, updated_at
                 )
                 VALUES (
-                    @ListingId, @TenantId, @ChannelId, @ExternalListingId, @ExternalSku,
+                    @ListingId, @TenantId, @ChannelId, @ChannelAccountId, @ExternalListingId, @ExternalSku,
                     @SkuId, @PackMultiplier, @Price, @Currency, TRUE, @Now, @Now
                 )
-                ON CONFLICT (tenant_id, channel_id, external_sku)
+                ON CONFLICT (tenant_id, channel_id, channel_account_id, external_sku)
                 DO UPDATE SET
                     external_listing_id = EXCLUDED.external_listing_id,
                     sku_id = EXCLUDED.sku_id,
@@ -152,13 +153,14 @@ internal sealed class CatalogService(
                     updated_at = @Now
                 RETURNING listing_id AS ListingId, channel_id AS ChannelId, external_listing_id AS ExternalListingId,
                           external_sku AS ExternalSku, sku_id AS SkuId, pack_multiplier AS PackMultiplier,
-                          price AS Price, currency AS Currency;
+                          price AS Price, currency AS Currency, channel_account_id AS ChannelAccountId;
                 """,
                 new
                 {
                     ListingId = listingId,
                     TenantId = command.TenantId.Value,
                     ChannelId = command.ChannelId.Trim(),
+                    ChannelAccountId = accountId,
                     ExternalListingId = command.ExternalListingId.Trim(),
                     ExternalSku = command.ExternalSku.Trim(),
                     command.SkuId,
@@ -170,9 +172,17 @@ internal sealed class CatalogService(
                 cancellationToken: ct)).ConfigureAwait(false);
     }
 
+    public Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(
+        TenantId tenantId,
+        string channelId,
+        IReadOnlyList<ExternalOrderLineInput> lines,
+        CancellationToken ct = default) =>
+        ResolveChannelLinesAsync(tenantId, channelId, "default", lines, ct);
+
     public async Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(
         TenantId tenantId,
         string channelId,
+        string channelAccountId,
         IReadOnlyList<ExternalOrderLineInput> lines,
         CancellationToken ct = default)
     {
@@ -187,6 +197,7 @@ internal sealed class CatalogService(
             return new ChannelLineResolutionResult([], []);
         }
 
+        var normalizedAccount = string.IsNullOrWhiteSpace(channelAccountId) ? "default" : channelAccountId.Trim();
         var externalSkus = lines.Select(l => l.ExternalSku).Distinct(StringComparer.Ordinal).ToArray();
 
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
@@ -201,10 +212,11 @@ internal sealed class CatalogService(
                     ON s.tenant_id = l.tenant_id AND s.sku_id = l.sku_id
                 WHERE l.tenant_id = @TenantId
                   AND l.channel_id = @ChannelId
+                  AND l.channel_account_id = @ChannelAccountId
                   AND l.active = TRUE
                   AND l.external_sku = ANY(@ExternalSkus);
                 """,
-                new { TenantId = tenantId.Value, ChannelId = channelId, ExternalSkus = externalSkus },
+                new { TenantId = tenantId.Value, ChannelId = channelId, ChannelAccountId = normalizedAccount, ExternalSkus = externalSkus },
                 cancellationToken: ct)).ConfigureAwait(false)).ToDictionary(r => r.ExternalSku, StringComparer.Ordinal);
 
         var bundleSkuIds = mapped.Values.Where(m => m.IsBundle).Select(m => m.SkuId).Distinct().ToArray();
@@ -285,12 +297,12 @@ internal sealed class CatalogService(
                 """
                 SELECT listing_id AS ListingId, channel_id AS ChannelId, external_listing_id AS ExternalListingId,
                        external_sku AS ExternalSku, sku_id AS SkuId, pack_multiplier AS PackMultiplier,
-                       price AS Price, currency AS Currency
+                       price AS Price, currency AS Currency, channel_account_id AS ChannelAccountId
                 FROM catalog_channel_listings
                 WHERE tenant_id = @TenantId
                   AND sku_id = @SkuId
                   AND active = TRUE
-                ORDER BY channel_id ASC, external_listing_id ASC;
+                ORDER BY channel_id ASC, channel_account_id ASC, external_listing_id ASC;
                 """,
                 new { TenantId = tenantId.Value, SkuId = skuId },
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -374,6 +386,7 @@ internal sealed class CatalogService(
         }
 
         var channelId = command.ChannelId.Trim();
+        var accountId = string.IsNullOrWhiteSpace(command.ChannelAccountId) ? "default" : command.ChannelAccountId.Trim();
         var normalized = new List<ImportedChannelListingInput>(command.Listings.Count);
         var seenSkus = new HashSet<string>(StringComparer.Ordinal);
         var seenListingIds = new HashSet<string>(StringComparer.Ordinal);
@@ -436,9 +449,10 @@ internal sealed class CatalogService(
                 FROM catalog_channel_listings
                 WHERE tenant_id = @TenantId
                   AND channel_id = @ChannelId
+                  AND channel_account_id = @ChannelAccountId
                   AND external_sku = ANY(@SkuCodes);
                 """,
-                new { TenantId = command.TenantId.Value, ChannelId = channelId, SkuCodes = skuCodes },
+                new { TenantId = command.TenantId.Value, ChannelId = channelId, ChannelAccountId = accountId, SkuCodes = skuCodes },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
 
@@ -514,10 +528,10 @@ internal sealed class CatalogService(
                 new CommandDefinition(
                     """
                     INSERT INTO catalog_channel_listings (
-                        listing_id, tenant_id, channel_id, external_listing_id, external_sku,
+                        listing_id, tenant_id, channel_id, channel_account_id, external_listing_id, external_sku,
                         sku_id, pack_multiplier, price, currency, active, created_at, updated_at
                     )
-                    SELECT l.listing_id, @TenantId, @ChannelId, l.external_listing_id, l.external_sku,
+                    SELECT l.listing_id, @TenantId, @ChannelId, @ChannelAccountId, l.external_listing_id, l.external_sku,
                            l.sku_id, 1, l.price, l.currency, TRUE, @Now, @Now
                     FROM unnest(
                         @ListingIds::uuid[],
@@ -527,7 +541,7 @@ internal sealed class CatalogService(
                         @Prices::numeric[],
                         @Currencies::char(3)[]
                     ) AS l(listing_id, external_listing_id, external_sku, sku_id, price, currency)
-                    ON CONFLICT (tenant_id, channel_id, external_sku)
+                    ON CONFLICT (tenant_id, channel_id, channel_account_id, external_sku)
                     DO UPDATE SET
                         external_listing_id = EXCLUDED.external_listing_id,
                         price = EXCLUDED.price,
@@ -539,6 +553,7 @@ internal sealed class CatalogService(
                     {
                         TenantId = command.TenantId.Value,
                         ChannelId = channelId,
+                        ChannelAccountId = accountId,
                         ListingIds = toLink.Select(_ => Guid.CreateVersion7()).ToArray(),
                         ExternalListingIds = toLink.Select(x => x.ExternalListingId).ToArray(),
                         ExternalSkus = toLink.Select(x => x.ExternalSku).ToArray(),

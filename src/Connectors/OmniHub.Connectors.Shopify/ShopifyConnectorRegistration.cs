@@ -8,6 +8,7 @@ namespace OmniHub.Connectors.Shopify;
 public static class ShopifyConnectorRegistration
 {
     internal const string ReadClientName = "Shopify:Read";
+    internal const string SideEffectClientName = "Shopify:SideEffect";
 
     public static IServiceCollection AddShopifyConnector(
         this IServiceCollection services,
@@ -18,19 +19,29 @@ public static class ShopifyConnectorRegistration
         services.AddSingleton<ShopifyRateLimiter>();
         services.AddSingleton<ShopifyTokenCache>();
 
-        var clientBuilder = services.AddHttpClient(ReadClientName);
+        var readBuilder = services.AddHttpClient(ReadClientName);
+        var sideEffectBuilder = services.AddHttpClient(SideEffectClientName);
 
         if (primaryHandlerFactory is not null)
         {
-            clientBuilder.ConfigurePrimaryHttpMessageHandler(primaryHandlerFactory);
+            readBuilder.ConfigurePrimaryHttpMessageHandler(primaryHandlerFactory);
+            sideEffectBuilder.ConfigurePrimaryHttpMessageHandler(primaryHandlerFactory);
         }
 
-        clientBuilder.AddStandardResilienceHandler(options =>
+        readBuilder.AddStandardResilienceHandler(options =>
         {
             options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
             options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
             options.Retry.MaxRetryAttempts = 3;
             options.Retry.UseJitter = true;
+        });
+
+        // ADR-003: Zero automatic retries on non-idempotent side-effect endpoints (e.g. POST fulfillments).
+        sideEffectBuilder.AddStandardResilienceHandler(options =>
+        {
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(15);
+            options.Retry.MaxRetryAttempts = 0;
         });
 
         services.AddScoped<ShopifyChannelAdapter>();

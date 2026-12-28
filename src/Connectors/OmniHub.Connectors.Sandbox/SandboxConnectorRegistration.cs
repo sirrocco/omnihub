@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using OmniHub.Connectors.Sdk;
+using OmniHub.Platform.Abstractions;
 using Polly;
 
 namespace OmniHub.Connectors.Sandbox;

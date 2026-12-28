@@ -51,7 +51,10 @@ public sealed record AdjustInventoryCommand(
     Guid SkuId,
     long DeltaQuantity,
     string Reason,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    Guid? BinId = null,
+    decimal UnitCost = 0m,
+    string Currency = "USD");
 
 public enum ReturnCondition
 {

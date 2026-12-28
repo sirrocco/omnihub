@@ -21,6 +21,11 @@ public sealed partial class SqlTableOwnershipTests
                 "catalog_channel_listings",
             ],
             ["ControlPlane"] = ["control_plane."],
+            ["Integrations"] =
+            [
+                "channel_accounts",
+                "integration_sync_jobs",
+            ],
             ["Inventory"] =
             [
                 "inventory_balances",

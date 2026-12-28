@@ -20,12 +20,8 @@ public static class VendureConnectorRegistration
         services.AddSingleton<VendureTokenCache>();
         services.AddTransient<VendureAuthHandler>();
 
-        var clientBuilder = services.AddHttpClient(ReadClientName, (sp, client) =>
-        {
-            var opts = sp.GetRequiredService<IOptions<VendureOptions>>().Value;
-            client.BaseAddress = OutboundUrlValidator.ValidateAndParse(opts.AdminApiUrl, opts.AllowLocalEndpoints);
-        })
-        .AddHttpMessageHandler<VendureAuthHandler>();
+        var clientBuilder = services.AddHttpClient(ReadClientName)
+            .AddHttpMessageHandler<VendureAuthHandler>();
 
         if (primaryHandlerFactory is not null)
         {

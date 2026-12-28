@@ -144,12 +144,25 @@ public interface IOrderProvider
 {
     string ChannelId { get; }
 
+    string WebhookSignatureHeaderName => "X-Webhook-Signature";
+
+    string? WebhookTopicHeaderName => null;
+
     Task<CanonicalOrderEvent> ParseWebhookAsync(
         TenantId tenantId,
         string channelAccountId,
         ReadOnlyMemory<byte> rawBody,
         string signatureHeader,
         CancellationToken ct = default);
+
+    Task<CanonicalOrderEvent> ParseWebhookAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        ReadOnlyMemory<byte> rawBody,
+        string signatureHeader,
+        string? webhookTopic,
+        CancellationToken ct = default) =>
+        ParseWebhookAsync(tenantId, channelAccountId, rawBody, signatureHeader, ct);
 
     Task<OrderPollPage> PollOrdersSinceAsync(
         TenantId tenantId,

@@ -51,8 +51,9 @@ internal sealed class OrderIntakeService(
 
         var now = timeProvider.GetUtcNow();
         var candidateOrderId = Guid.CreateVersion7();
+        var accountId = string.IsNullOrWhiteSpace(command.ChannelAccountId) ? "default" : command.ChannelAccountId.Trim();
 
-        // Idempotent intake keyed on (tenant_id, channel_id, external_order_id) — never create duplicates.
+        // Idempotent intake keyed on (tenant_id, channel_id, channel_account_id, external_order_id) — never create duplicates.
         await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
 
         var orderCurrency = !string.IsNullOrWhiteSpace(command.Currency) && command.Currency.Trim().Length == 3
@@ -69,20 +70,20 @@ internal sealed class OrderIntakeService(
             new CommandDefinition(
                 """
                 INSERT INTO orders (
-                    order_id, tenant_id, channel_id, external_order_id, warehouse_id,
+                    order_id, tenant_id, channel_id, channel_account_id, external_order_id, warehouse_id,
                     status, external_order_number, placed_at, customer_name, customer_email,
                     customer_phone, shipping_address_json, total_amount, currency,
                     financial_status, payment_method, is_cash_on_delivery, customer_note,
                     created_at, updated_at
                 )
                 VALUES (
-                    @OrderId, @TenantId, @ChannelId, @ExternalOrderId, @WarehouseId,
+                    @OrderId, @TenantId, @ChannelId, @ChannelAccountId, @ExternalOrderId, @WarehouseId,
                     'NEW'::order_status, @ExternalOrderNumber, @PlacedAt, @CustomerName, @CustomerEmail,
                     @CustomerPhone, @ShippingAddressJson::jsonb, @TotalAmount, @Currency,
                     @FinancialStatus, @PaymentMethod, @IsCashOnDelivery, @CustomerNote,
                     @Now, @Now
                 )
-                ON CONFLICT (tenant_id, channel_id, external_order_id) DO NOTHING
+                ON CONFLICT (tenant_id, channel_id, channel_account_id, external_order_id) DO NOTHING
                 RETURNING order_id;
                 """,
                 new
@@ -90,6 +91,7 @@ internal sealed class OrderIntakeService(
                     OrderId = candidateOrderId,
                     TenantId = command.TenantId.Value,
                     ChannelId = command.ChannelId.Trim(),
+                    ChannelAccountId = accountId,
                     ExternalOrderId = command.ExternalOrderId.Trim(),
                     command.WarehouseId,
                     ExternalOrderNumber = string.IsNullOrWhiteSpace(command.ExternalOrderNumber) ? null : command.ExternalOrderNumber.Trim(),
@@ -118,12 +120,14 @@ internal sealed class OrderIntakeService(
                     FROM orders
                     WHERE tenant_id = @TenantId
                       AND channel_id = @ChannelId
+                      AND channel_account_id = @ChannelAccountId
                       AND external_order_id = @ExternalOrderId;
                     """,
                     new
                     {
                         TenantId = command.TenantId.Value,
                         ChannelId = command.ChannelId.Trim(),
+                        ChannelAccountId = accountId,
                         ExternalOrderId = command.ExternalOrderId.Trim(),
                     },
                     tx.Transaction,
@@ -163,6 +167,7 @@ internal sealed class OrderIntakeService(
             command.TenantId,
             orderId,
             command.ChannelId.Trim(),
+            accountId,
             command.WarehouseId,
             command.Lines.Select(l => new ExternalOrderLineInput(l.ExternalSku.Trim(), l.Quantity)).ToArray(),
             replaceExistingResolvedLines: false,
@@ -182,6 +187,7 @@ internal sealed class OrderIntakeService(
         }
 
         var channelId = command.ChannelId.Trim();
+        var accountId = string.IsNullOrWhiteSpace(command.ChannelAccountId) ? "default" : command.ChannelAccountId.Trim();
         var externalOrderId = command.ExternalOrderId.Trim();
         var now = timeProvider.GetUtcNow();
         var shippingAddressJson = command.ShippingAddress is not null
@@ -213,6 +219,7 @@ internal sealed class OrderIntakeService(
                         updated_at = @Now
                     WHERE tenant_id = @TenantId
                       AND channel_id = @ChannelId
+                      AND channel_account_id = @ChannelAccountId
                       AND external_order_id = @ExternalOrderId
                     RETURNING order_id AS OrderId, status::text AS Status, status_reason AS StatusReason;
                     """,
@@ -220,6 +227,7 @@ internal sealed class OrderIntakeService(
                     {
                         TenantId = command.TenantId.Value,
                         ChannelId = channelId,
+                        ChannelAccountId = accountId,
                         ExternalOrderId = externalOrderId,
                         ExternalOrderNumber = string.IsNullOrWhiteSpace(command.ExternalOrderNumber) ? null : command.ExternalOrderNumber.Trim(),
                         command.PlacedAt,
@@ -307,7 +315,8 @@ internal sealed class OrderIntakeService(
             order = await conn.QuerySingleOrDefaultAsync<OrderHeaderRow>(
                 new CommandDefinition(
                     """
-                    SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                    SELECT order_id AS OrderId, channel_id AS ChannelId, channel_account_id AS ChannelAccountId,
+                           external_order_id AS ExternalOrderId,
                            warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
                            carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt
                     FROM orders
@@ -346,6 +355,7 @@ internal sealed class OrderIntakeService(
             tenantId,
             orderId,
             order.ChannelId,
+            order.ChannelAccountId,
             order.WarehouseId,
             rawLines.Select(l => new ExternalOrderLineInput(l.ExternalSku, l.Quantity)).ToArray(),
             replaceExistingResolvedLines: true,
@@ -358,12 +368,13 @@ internal sealed class OrderIntakeService(
         TenantId tenantId,
         Guid orderId,
         string channelId,
+        string channelAccountId,
         Guid warehouseId,
         IReadOnlyList<ExternalOrderLineInput> externalLines,
         bool replaceExistingResolvedLines,
         CancellationToken ct)
     {
-        var resolution = await catalogService.ResolveChannelLinesAsync(tenantId, channelId, externalLines, ct).ConfigureAwait(false);
+        var resolution = await catalogService.ResolveChannelLinesAsync(tenantId, channelId, channelAccountId, externalLines, ct).ConfigureAwait(false);
 
         if (resolution.HasUnmapped)
         {
@@ -419,13 +430,36 @@ internal sealed class OrderIntakeService(
                 command.UseFefo),
             ct).ConfigureAwait(false);
 
-        if (pickResult.AlreadyCommitted)
-        {
-            return new CommitOrderPickResult(AlreadyCommitted: true, order.Status);
-        }
-
+        // Crash-recovery invariant (DDIA Ch. 7): even if InventoryLedger returned AlreadyCommitted
+        // (e.g. process crashed after TX 1 before TX 2), attempt to claim order_pick_commits so
+        // picked_qty and PACKED status self-heal exactly once on retry.
         var now = timeProvider.GetUtcNow();
         await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        var claimed = await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO order_pick_commits (tenant_id, idempotency_key, order_id, sku_id, quantity, committed_at)
+                VALUES (@TenantId, @IdempotencyKey, @OrderId, @SkuId, @Qty, @Now)
+                ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.IdempotencyKey,
+                    command.OrderId,
+                    command.SkuId,
+                    Qty = command.Quantity,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        if (claimed == 0)
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new CommitOrderPickResult(AlreadyCommitted: true, order.Status);
+        }
 
         await tx.Connection.ExecuteAsync(
             new CommandDefinition(
@@ -465,7 +499,7 @@ internal sealed class OrderIntakeService(
         }
 
         await tx.CommitAsync(ct).ConfigureAwait(false);
-        return new CommitOrderPickResult(AlreadyCommitted: false, nextStatus);
+        return new CommitOrderPickResult(AlreadyCommitted: pickResult.AlreadyCommitted, nextStatus);
     }
 
     public async Task CancelAsync(TenantId tenantId, Guid orderId, string idempotencyKey, CancellationToken ct = default)
@@ -512,7 +546,8 @@ internal sealed class OrderIntakeService(
         var order = await conn.QuerySingleOrDefaultAsync<OrderHeaderRow>(
             new CommandDefinition(
                 """
-                SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                SELECT order_id AS OrderId, channel_id AS ChannelId, channel_account_id AS ChannelAccountId,
+                       external_order_id AS ExternalOrderId,
                        warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
                        carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt,
                        external_order_number AS ExternalOrderNumber, placed_at AS PlacedAt,
@@ -580,7 +615,8 @@ internal sealed class OrderIntakeService(
             order.FinancialStatus,
             order.PaymentMethod,
             order.IsCashOnDelivery,
-            order.CustomerNote);
+            order.CustomerNote,
+            order.ChannelAccountId);
     }
 
     public async Task<IReadOnlyList<OrderSummaryDto>> ListOrdersAsync(
@@ -602,7 +638,8 @@ internal sealed class OrderIntakeService(
         var rows = await conn.QueryAsync<OrderSummaryRow>(
             new CommandDefinition(
                 """
-                SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
+                SELECT order_id AS OrderId, channel_id AS ChannelId, channel_account_id AS ChannelAccountId,
+                       external_order_id AS ExternalOrderId,
                        warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
                        tracking_number AS TrackingNumber, created_at AS CreatedAt,
                        external_order_number AS ExternalOrderNumber, placed_at AS PlacedAt,
@@ -637,7 +674,8 @@ internal sealed class OrderIntakeService(
             r.TotalAmount,
             r.Currency.Trim(),
             r.FinancialStatus,
-            r.IsCashOnDelivery)).ToArray();
+            r.IsCashOnDelivery,
+            r.ChannelAccountId)).ToArray();
     }
 
     public async Task<BatchPickListDto> GenerateBatchPickListAsync(
@@ -703,6 +741,15 @@ internal sealed class OrderIntakeService(
             throw new ArgumentException($"Unsupported target order status '{targetStatus}'.", nameof(targetStatus));
         }
 
+        // Prevent silent inventory/ledger drift: RESERVED, PACKED, and SHIPPED must go through
+        // ReserveAsync / CommitPickLineAsync / AttachShipmentAsync, never raw status overwrites.
+        if (normalizedStatus is "RESERVED" or "PACKED" or "SHIPPED")
+        {
+            throw new ArgumentException(
+                $"Status '{normalizedStatus}' cannot be set via bulk update because it requires ledger/fulfillment operations.",
+                nameof(targetStatus));
+        }
+
         var distinctIds = orderIds.Distinct().ToArray();
         if (distinctIds.Length == 0)
         {
@@ -712,6 +759,18 @@ internal sealed class OrderIntakeService(
         if (distinctIds.Length > MaxBulkOrderIds)
         {
             throw new ArgumentOutOfRangeException(nameof(orderIds), $"At most {MaxBulkOrderIds} orders may be updated at once.");
+        }
+
+        if (normalizedStatus == "CANCELLED")
+        {
+            var cancelled = 0;
+            foreach (var id in distinctIds)
+            {
+                await CancelAsync(tenantId, id, $"bulk-cancel:{id}", ct).ConfigureAwait(false);
+                cancelled++;
+            }
+
+            return cancelled;
         }
 
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
@@ -826,6 +885,7 @@ internal sealed class OrderIntakeService(
     {
         public Guid OrderId { get; set; }
         public string ChannelId { get; set; } = string.Empty;
+        public string ChannelAccountId { get; set; } = "default";
         public string ExternalOrderId { get; set; } = string.Empty;
         public Guid WarehouseId { get; set; }
         public string Status { get; set; } = string.Empty;
@@ -851,6 +911,7 @@ internal sealed class OrderIntakeService(
     {
         public Guid OrderId { get; set; }
         public string ChannelId { get; set; } = string.Empty;
+        public string ChannelAccountId { get; set; } = "default";
         public string ExternalOrderId { get; set; } = string.Empty;
         public Guid WarehouseId { get; set; }
         public string Status { get; set; } = string.Empty;

@@ -11,6 +11,8 @@
     <Project Path="src/Modules/Catalog/OmniHub.Catalog.Module/OmniHub.Catalog.Module.csproj" />
     <Project Path="src/Modules/ControlPlane/OmniHub.ControlPlane.Contracts/OmniHub.ControlPlane.Contracts.csproj" />
     <Project Path="src/Modules/ControlPlane/OmniHub.ControlPlane.Module/OmniHub.ControlPlane.Module.csproj" />
+    <Project Path="src/Modules/Integrations/OmniHub.Integrations.Contracts/OmniHub.Integrations.Contracts.csproj" />
+    <Project Path="src/Modules/Integrations/OmniHub.Integrations.Module/OmniHub.Integrations.Module.csproj" />
     <Project Path="src/Modules/Inventory/OmniHub.Inventory.Contracts/OmniHub.Inventory.Contracts.csproj" />
     <Project Path="src/Modules/Inventory/OmniHub.Inventory.Module/OmniHub.Inventory.Module.csproj" />
     <Project Path="src/Modules/Invoicing/OmniHub.Invoicing.Contracts/OmniHub.Invoicing.Contracts.csproj" />

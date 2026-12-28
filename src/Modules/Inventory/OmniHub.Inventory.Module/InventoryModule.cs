@@ -16,6 +16,7 @@ public static class InventoryModule
         services.TryAddSingleton(TimeProvider.System);
         services.AddDataPlaneMigrations(typeof(InventoryModule).Assembly);
         services.AddScoped<IInventoryLedger, InventoryLedger>();
+        services.AddSingleton<IOutboxRelayStore, OutboxRelayStore>();
         return services;
     }
 

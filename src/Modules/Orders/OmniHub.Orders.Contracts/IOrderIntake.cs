@@ -30,7 +30,8 @@ public sealed record IngestOrderCommand(
     string? FinancialStatus = null,
     string? PaymentMethod = null,
     bool IsCashOnDelivery = false,
-    string? CustomerNote = null);
+    string? CustomerNote = null,
+    string ChannelAccountId = "default");
 
 public sealed record SyncExternalOrderLifecycleCommand(
     TenantId TenantId,
@@ -52,7 +53,8 @@ public sealed record SyncExternalOrderLifecycleCommand(
     string? CancelReason = null,
     bool IsFulfilled = false,
     string? CarrierCode = null,
-    string? TrackingNumber = null);
+    string? TrackingNumber = null,
+    string ChannelAccountId = "default");
 
 public sealed record SyncExternalOrderLifecycleResult(
     Guid? OrderId,
@@ -105,7 +107,8 @@ public sealed record OrderDetailDto(
     string? FinancialStatus = null,
     string? PaymentMethod = null,
     bool IsCashOnDelivery = false,
-    string? CustomerNote = null);
+    string? CustomerNote = null,
+    string ChannelAccountId = "default");
 
 public sealed record OrderSummaryDto(
     Guid OrderId,
@@ -122,7 +125,8 @@ public sealed record OrderSummaryDto(
     decimal TotalAmount = 0m,
     string Currency = "USD",
     string? FinancialStatus = null,
-    bool IsCashOnDelivery = false);
+    bool IsCashOnDelivery = false,
+    string ChannelAccountId = "default");
 
 public sealed record BatchPickItemDto(Guid SkuId, long TotalRemainingQty, int OrderCount);
 

@@ -1,13 +1,14 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
-using OmniHub.Api.Integrations;
+using OmniHub.Api;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
-using OmniHub.Connectors.Sdk;
-using OmniHub.Connectors.Shopify;
-using OmniHub.Connectors.Vendure;
 using OmniHub.ControlPlane.Module;
+using OmniHub.Integrations.Module;
 using OmniHub.Inventory.Module;
 using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Module;
@@ -59,19 +60,11 @@ builder.Services
     .AddPlatformMessaging()
     .AddControlPlaneModule()
     .AddCatalogModule()
+    .AddIntegrationsModule()
     .AddInventoryModule()
     .AddOrdersModule()
     .AddAutomationModule()
-    .AddInvoicingModule()
-    .AddShopifyConnector(builder.Configuration)
-    .AddVendureConnector(builder.Configuration)
-    .AddDataPlaneMigrations(typeof(Program).Assembly);
-
-builder.Services.AddDataProtection();
-builder.Services.AddSingleton<PostgresChannelAccountStore>();
-builder.Services.AddSingleton<IChannelAccountStore>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
-builder.Services.AddSingleton<IChannelAccountConfigResolver>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
-builder.Services.AddSingleton<ListingSyncJobService>();
+    .AddInvoicingModule();
 
 var app = builder.Build();
 
@@ -83,7 +76,6 @@ app.UseExceptionHandler(exceptionApp =>
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
         var (statusCode, title) = exception switch
         {
-            ConnectorOperationException ex => (StatusCodes.Status502BadGateway, ex.Message),
             UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "Access denied."),
             ArgumentException => (StatusCodes.Status400BadRequest, "Invalid request parameters."),
             InvalidOperationException => (StatusCodes.Status409Conflict, "Operation could not be completed."),
@@ -104,14 +96,55 @@ app.Use(async (context, next) =>
     await next();
 });
 
-// Fail-closed tenant context enforcement on all data-plane API routes (zero BOLA/IDOR fallback).
+// Fail-closed security boundary enforcement:
+// 1. /internal/worker/* requires a valid X-OmniHub-Worker-Key (constant-time comparison).
+// 2. /api/tenants/* requires X-OmniHub-Admin-Key (except dev-mode slug lookup when explicitly enabled).
+// 3. All other /api/* routes require a verified TenantId (signed by EdgeProxy or dev-mode opt-in).
 app.Use(async (context, next) =>
 {
     var path = context.Request.Path.Value ?? string.Empty;
-    var isDataPlaneApi = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
-                         && !path.StartsWith("/api/tenants", StringComparison.OrdinalIgnoreCase);
+    var config = context.RequestServices.GetRequiredService<IConfiguration>();
+    var env = context.RequestServices.GetRequiredService<IHostEnvironment>();
 
-    if (isDataPlaneApi)
+    if (path.StartsWith("/internal/worker", StringComparison.OrdinalIgnoreCase))
+    {
+        var expectedWorkerKey = config["Security:WorkerApiKey"];
+        var providedWorkerKey = context.Request.Headers["X-OmniHub-Worker-Key"].FirstOrDefault();
+        if (!FixedTimeSecretEquals(expectedWorkerKey, providedWorkerKey))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await Results.Problem(title: "Worker authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            return;
+        }
+
+        await next();
+        return;
+    }
+
+    if (path.StartsWith("/api/tenants", StringComparison.OrdinalIgnoreCase))
+    {
+        var allowDevOpenSlugLookup = env.IsDevelopment()
+                                     && config.GetValue("Security:AllowUnsignedTenantHeader", false)
+                                     && HttpMethods.IsGet(context.Request.Method)
+                                     && path.StartsWith("/api/tenants/by-slug/", StringComparison.OrdinalIgnoreCase);
+
+        if (!allowDevOpenSlugLookup)
+        {
+            var expectedAdminKey = config["Security:ControlPlaneAdminKey"];
+            var providedAdminKey = context.Request.Headers["X-OmniHub-Admin-Key"].FirstOrDefault();
+            if (!FixedTimeSecretEquals(expectedAdminKey, providedAdminKey))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await Results.Problem(title: "Control plane authorization required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+                return;
+            }
+        }
+
+        await next();
+        return;
+    }
+
+    if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
     {
         var tenantContext = context.RequestServices.GetRequiredService<ITenantContext>();
         if (tenantContext.TenantId.IsEmpty)
@@ -151,23 +184,89 @@ app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "Omni
 
 app.MapControlPlaneEndpoints();
 app.MapCatalogEndpoints();
+app.MapIntegrationsEndpoints();
 app.MapInventoryEndpoints();
 app.MapOrdersEndpoints();
 app.MapAutomationEndpoints();
 app.MapInvoicingEndpoints();
-app.MapIntegrationsEndpoints();
+app.MapInternalWorkerEndpoints();
 app.MapHub<OperationsHub>("/hubs/operations");
 
 app.Run();
 
-internal sealed class HttpTenantContext(IHttpContextAccessor accessor) : ITenantContext
+static bool FixedTimeSecretEquals(string? expected, string? provided)
 {
+    if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(provided))
+    {
+        return false;
+    }
+
+    var expectedBytes = Encoding.UTF8.GetBytes(expected);
+    var providedBytes = Encoding.UTF8.GetBytes(provided);
+    return expectedBytes.Length == providedBytes.Length &&
+           CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
+}
+
+internal sealed class HttpTenantContext(
+    IHttpContextAccessor accessor,
+    IConfiguration configuration,
+    IHostEnvironment environment,
+    TimeProvider timeProvider) : ITenantContext
+{
+    private static readonly TimeSpan MaxEdgeSignatureSkew = TimeSpan.FromMinutes(5);
+
     public TenantId TenantId
     {
         get
         {
-            var raw = accessor.HttpContext?.Request.Headers["X-Tenant-Id"].FirstOrDefault();
-            return Guid.TryParse(raw, out var id) ? new TenantId(id) : TenantId.Empty;
+            var httpContext = accessor.HttpContext;
+            if (httpContext is null)
+            {
+                return TenantId.Empty;
+            }
+
+            var rawTenantId = httpContext.Request.Headers["X-Tenant-Id"].FirstOrDefault();
+            if (!Guid.TryParse(rawTenantId, out var parsedId) || parsedId == Guid.Empty)
+            {
+                return TenantId.Empty;
+            }
+
+            var slug = httpContext.Request.Headers["X-Tenant-Slug"].FirstOrDefault() ?? string.Empty;
+            var edgeSigningKey = configuration["Security:EdgeSigningKey"];
+            var providedSig = httpContext.Request.Headers["X-OmniHub-Edge-Sig"].FirstOrDefault();
+            var providedTs = httpContext.Request.Headers["X-OmniHub-Edge-Timestamp"].FirstOrDefault();
+
+            // Production path: verify HMAC-SHA256 signature stamped by OmniHub.EdgeProxy (zero BOLA/IDOR spoofing).
+            if (!string.IsNullOrWhiteSpace(edgeSigningKey) &&
+                !string.IsNullOrWhiteSpace(providedSig) &&
+                long.TryParse(providedTs, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSeconds))
+            {
+                var signedAt = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+                if (Math.Abs((timeProvider.GetUtcNow() - signedAt).TotalSeconds) <= MaxEdgeSignatureSkew.TotalSeconds)
+                {
+                    var payload = $"{parsedId:D}:{slug}:{unixSeconds}";
+                    var expectedSig = Convert.ToHexStringLower(
+                        HMACSHA256.HashData(Encoding.UTF8.GetBytes(edgeSigningKey), Encoding.UTF8.GetBytes(payload)));
+
+                    var expectedBytes = Encoding.UTF8.GetBytes(expectedSig);
+                    var providedBytes = Encoding.UTF8.GetBytes(providedSig.Trim().ToLowerInvariant());
+                    if (expectedBytes.Length == providedBytes.Length &&
+                        CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
+                    {
+                        return new TenantId(parsedId);
+                    }
+                }
+
+                return TenantId.Empty;
+            }
+
+            // Local development opt-in only (never enabled in Production).
+            if (environment.IsDevelopment() && configuration.GetValue("Security:AllowUnsignedTenantHeader", false))
+            {
+                return new TenantId(parsedId);
+            }
+
+            return TenantId.Empty;
         }
     }
 

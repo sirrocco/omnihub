@@ -1,39 +1,49 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using Microsoft.Extensions.Options;
+using OmniHub.Platform.Abstractions;
 
 namespace OmniHub.Connectors.Vendure;
 
+internal sealed record VendureAccountCredentials(
+    TenantId TenantId,
+    string ChannelAccountId,
+    Uri AdminApiUri,
+    string Username,
+    string Password,
+    string WebhookSecret)
+{
+    public string CacheKey => $"{TenantId}:{ChannelAccountId}:{AdminApiUri}";
+}
+
 internal sealed class VendureTokenCache : IDisposable
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private string? _bearerToken;
-
-    public string? CurrentToken => Volatile.Read(ref _bearerToken);
-
-    public void Clear() => Volatile.Write(ref _bearerToken, null);
+    private readonly ConcurrentDictionary<string, CacheSlot> _slots = new(StringComparer.Ordinal);
 
     public async Task<string> GetOrLoginAsync(
+        string cacheKey,
         Func<CancellationToken, Task<string>> loginFunc,
         bool forceRefresh,
         CancellationToken ct)
     {
+        var slot = _slots.GetOrAdd(cacheKey, _ => new CacheSlot());
+
         if (!forceRefresh)
         {
-            var existing = Volatile.Read(ref _bearerToken);
+            var existing = Volatile.Read(ref slot.BearerToken);
             if (!string.IsNullOrEmpty(existing))
             {
                 return existing;
             }
         }
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        await slot.Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!forceRefresh)
             {
-                var existing = Volatile.Read(ref _bearerToken);
+                var existing = Volatile.Read(ref slot.BearerToken);
                 if (!string.IsNullOrEmpty(existing))
                 {
                     return existing;
@@ -41,22 +51,45 @@ internal sealed class VendureTokenCache : IDisposable
             }
 
             var token = await loginFunc(ct).ConfigureAwait(false);
-            Volatile.Write(ref _bearerToken, token);
+            Volatile.Write(ref slot.BearerToken, token);
             return token;
         }
         finally
         {
-            _gate.Release();
+            slot.Gate.Release();
         }
     }
 
-    public void Dispose() => _gate.Dispose();
+    public void Clear(string cacheKey)
+    {
+        if (_slots.TryGetValue(cacheKey, out var slot))
+        {
+            Volatile.Write(ref slot.BearerToken, null);
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var slot in _slots.Values)
+        {
+            slot.Dispose();
+        }
+    }
+
+    private sealed class CacheSlot : IDisposable
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public string? BearerToken;
+
+        public void Dispose() => Gate.Dispose();
+    }
 }
 
-internal sealed class VendureAuthHandler(
-    VendureTokenCache tokenCache,
-    IOptions<VendureOptions> options) : DelegatingHandler
+internal sealed class VendureAuthHandler(VendureTokenCache tokenCache) : DelegatingHandler
 {
+    internal static readonly HttpRequestOptionsKey<VendureAccountCredentials> AccountCredentialsKey =
+        new("OmniHub.Vendure.AccountCredentials");
+
     private const string LoginMutation =
         """
         mutation Login($username: String!, $password: String!) {
@@ -70,14 +103,16 @@ internal sealed class VendureAuthHandler(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        var opts = options.Value;
-        if (string.IsNullOrWhiteSpace(opts.AdminUsername) || string.IsNullOrWhiteSpace(opts.AdminPassword))
+        if (!request.Options.TryGetValue(AccountCredentialsKey, out var creds) ||
+            string.IsNullOrWhiteSpace(creds.Username) ||
+            string.IsNullOrWhiteSpace(creds.Password))
         {
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
         var token = await tokenCache.GetOrLoginAsync(
-            ct => LoginAsync(request.RequestUri!, opts.AdminUsername, opts.AdminPassword, ct),
+            creds.CacheKey,
+            ct => LoginAsync(creds.AdminApiUri, creds.Username, creds.Password, ct),
             forceRefresh: false,
             cancellationToken).ConfigureAwait(false);
 
@@ -87,10 +122,11 @@ internal sealed class VendureAuthHandler(
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
             response.Dispose();
-            tokenCache.Clear();
+            tokenCache.Clear(creds.CacheKey);
 
             var refreshed = await tokenCache.GetOrLoginAsync(
-                ct => LoginAsync(request.RequestUri!, opts.AdminUsername, opts.AdminPassword, ct),
+                creds.CacheKey,
+                ct => LoginAsync(creds.AdminApiUri, creds.Username, creds.Password, ct),
                 forceRefresh: true,
                 cancellationToken).ConfigureAwait(false);
 

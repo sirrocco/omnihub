@@ -1,10 +1,29 @@
 using OmniHub.Connectors.Sandbox;
+using OmniHub.Connectors.Sdk;
 using OmniHub.Connectors.Shopify;
 using OmniHub.Connectors.Vendure;
 using OmniHub.ConnectorWorker;
+using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Messaging;
 
-var builder = Host.CreateApplicationBuilder(args);
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpClient<CoreApiClient>((sp, client) =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    var baseUrl = config["CoreApi:BaseUrl"] ?? "https://localhost:5001/";
+    client.BaseAddress = new Uri(baseUrl, UriKind.Absolute);
+
+    var workerKey = config["CoreApi:WorkerApiKey"];
+    if (!string.IsNullOrWhiteSpace(workerKey))
+    {
+        client.DefaultRequestHeaders.TryAddWithoutValidation("X-OmniHub-Worker-Key", workerKey);
+    }
+});
+
+builder.Services.AddSingleton<IChannelAccountConfigResolver>(sp => sp.GetRequiredService<CoreApiClient>());
+builder.Services.AddSingleton<ITenantExecutionModeResolver>(sp => sp.GetRequiredService<CoreApiClient>());
 
 builder.Services
     .AddPlatformMessaging()
@@ -13,6 +32,108 @@ builder.Services
     .AddVendureConnector(builder.Configuration);
 
 builder.Services.AddSingleton<StockSyncCoalescer>();
+builder.Services.AddHostedService<SyncJobWorker>();
+builder.Services.AddHostedService<OutboxStockSyncWorker>();
 
-var host = builder.Build();
-await host.RunAsync();
+var app = builder.Build();
+
+const int maxWebhookBodyBytes = 2 * 1024 * 1024;
+var defaultWarehouseId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+
+app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "OmniHub.ConnectorWorker" }));
+
+// Isolated inbound webhook receiver (ADR-001 & ADR-003):
+// Zero vendor header switches — each IOrderProvider declares its own signature & topic header names.
+app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
+    string channelId,
+    Guid tenantId,
+    string accountId,
+    HttpRequest httpRequest,
+    IEnumerable<IOrderProvider> providers,
+    CoreApiClient coreApi,
+    CancellationToken ct) =>
+{
+    if (tenantId == Guid.Empty || string.IsNullOrWhiteSpace(accountId))
+    {
+        return Results.BadRequest(new { error = "Valid tenantId and accountId are required." });
+    }
+
+    var normalizedChannel = channelId.Trim().ToLowerInvariant();
+    var provider = providers.FirstOrDefault(p =>
+        string.Equals(p.ChannelId, normalizedChannel, StringComparison.OrdinalIgnoreCase));
+
+    if (provider is null)
+    {
+        return Results.NotFound(new { error = $"Unknown webhook channel '{normalizedChannel}'." });
+    }
+
+    var signatureHeader = httpRequest.Headers[provider.WebhookSignatureHeaderName].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(signatureHeader))
+    {
+        return Results.Unauthorized();
+    }
+
+    if (httpRequest.ContentLength is > maxWebhookBodyBytes)
+    {
+        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    using var buffer = new MemoryStream();
+    var chunk = new byte[8192];
+    int bytesRead;
+    while ((bytesRead = await httpRequest.Body.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+    {
+        if (buffer.Length + bytesRead > maxWebhookBodyBytes)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        buffer.Write(chunk, 0, bytesRead);
+    }
+
+    var webhookTopic = !string.IsNullOrWhiteSpace(provider.WebhookTopicHeaderName)
+        ? httpRequest.Headers[provider.WebhookTopicHeaderName].FirstOrDefault()
+        : null;
+
+    var normalizedAccount = accountId.Trim();
+    CanonicalOrderEvent canonical;
+    try
+    {
+        canonical = await provider.ParseWebhookAsync(
+            new TenantId(tenantId),
+            normalizedAccount,
+            buffer.ToArray(),
+            signatureHeader,
+            webhookTopic,
+            ct).ConfigureAwait(false);
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.Unauthorized();
+    }
+
+    var ingestResult = await coreApi.IngestOrderAsync(
+        CanonicalOrderMapping.ToIngestCommand(canonical, normalizedAccount, defaultWarehouseId),
+        ct).ConfigureAwait(false);
+
+    var finalStatus = ingestResult.Status;
+    if (ingestResult.AlreadyIngested || canonical.IsCancelled || canonical.IsFulfilled)
+    {
+        var lifecycle = await coreApi.SyncOrderLifecycleAsync(
+            CanonicalOrderMapping.ToLifecycleCommand(canonical, normalizedAccount),
+            ct).ConfigureAwait(false);
+        if (lifecycle.Status is not null)
+        {
+            finalStatus = lifecycle.Status;
+        }
+    }
+
+    return Results.Ok(new
+    {
+        orderId = ingestResult.OrderId,
+        status = finalStatus,
+        alreadyIngested = ingestResult.AlreadyIngested,
+    });
+});
+
+app.Run();

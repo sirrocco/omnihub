@@ -9,6 +9,8 @@ using OmniHub.Connectors.Shopify;
 using OmniHub.Connectors.Vendure;
 using OmniHub.ControlPlane.Contracts;
 using OmniHub.ControlPlane.Module;
+using OmniHub.Integrations.Contracts;
+using OmniHub.Integrations.Module;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Inventory.Module;
 using OmniHub.Invoicing.Contracts;
@@ -28,6 +30,7 @@ public sealed class ModularMonolithBoundaryTests
     [
         typeof(IAutomationEngine).Assembly,
         typeof(ICatalogService).Assembly,
+        typeof(IChannelAccountStore).Assembly,
         typeof(IInventoryLedger).Assembly,
         typeof(IInvoicingService).Assembly,
         typeof(IOrderIntake).Assembly,
@@ -37,6 +40,7 @@ public sealed class ModularMonolithBoundaryTests
     [
         typeof(AutomationModule).Assembly,
         typeof(CatalogModule).Assembly,
+        typeof(IntegrationsModule).Assembly,
         typeof(InventoryModule).Assembly,
         typeof(InvoicingModule).Assembly,
         typeof(OrdersModule).Assembly,
@@ -201,6 +205,56 @@ public sealed class ModularMonolithBoundaryTests
             Assert.Single(publicTypes);
             Assert.EndsWith("ConnectorRegistration", publicTypes[0].Name, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Rule7_Api_Host_Must_Not_Reference_Vendor_Connectors_Or_Dapper_Directly()
+    {
+        var apiAssembly = Assembly.Load("OmniHub.Api");
+        string[] forbidden =
+        [
+            "OmniHub.Connectors",
+            "Dapper",
+            "Npgsql",
+        ];
+
+        var result = Types.InAssembly(apiAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(forbidden)
+            .GetResult();
+
+        Assert.True(result.IsSuccessful, $"OmniHub.Api must not depend on connectors, Dapper, or Npgsql directly: {FormatFailures(result)}");
+
+        var illegalRefs = apiAssembly.GetReferencedAssemblies()
+            .Select(a => a.Name)
+            .Where(name => name is not null && forbidden.Any(f => name.StartsWith(f, StringComparison.Ordinal)))
+            .ToArray();
+
+        Assert.Empty(illegalRefs);
+    }
+
+    [Fact]
+    public void Rule8_ConnectorWorker_Must_Not_Reference_PlatformData_Or_DomainModules()
+    {
+        var workerAssembly = typeof(OmniHub.ConnectorWorker.StockSyncCoalescer).Assembly;
+        var forbidden = AllModules
+            .Select(m => m.GetName().Name!)
+            .Concat(["OmniHub.Platform.Data", "Npgsql", "Dapper"])
+            .ToArray();
+
+        var result = Types.InAssembly(workerAssembly)
+            .ShouldNot()
+            .HaveDependencyOnAny(forbidden)
+            .GetResult();
+
+        Assert.True(result.IsSuccessful, $"OmniHub.ConnectorWorker must stay DB-free and module-free (ADR-001): {FormatFailures(result)}");
+
+        var illegalRefs = workerAssembly.GetReferencedAssemblies()
+            .Select(a => a.Name)
+            .Where(name => name is not null && forbidden.Any(f => name.StartsWith(f, StringComparison.Ordinal)))
+            .ToArray();
+
+        Assert.Empty(illegalRefs);
     }
 
     private static string FormatFailures(TestResult result) =>

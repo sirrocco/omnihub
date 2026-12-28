@@ -15,5 +15,7 @@ public interface ITenantDbRouter
 {
     Task<DbConnection> OpenConnectionAsync(TenantId tenantId, CancellationToken ct = default);
     Task<ITenantDbTransaction> BeginTransactionAsync(TenantId tenantId, CancellationToken ct = default);
+    Task<DbConnection> OpenCellConnectionAsync(string cellId, CancellationToken ct = default);
+    Task<ITenantDbTransaction> BeginCellTransactionAsync(string cellId, CancellationToken ct = default);
     Task<DbConnection> OpenControlPlaneConnectionAsync(CancellationToken ct = default);
 }

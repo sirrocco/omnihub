@@ -55,7 +55,8 @@ public static class CatalogModule
                     req.SkuId,
                     req.PackMultiplier,
                     req.Price,
-                    req.Currency), ct).ConfigureAwait(false);
+                    req.Currency,
+                    req.ChannelAccountId ?? "default"), ct).ConfigureAwait(false);
             return TypedResults.Ok(listing);
         });
 
@@ -71,5 +72,6 @@ public static class CatalogModule
         Guid SkuId,
         long PackMultiplier = 1,
         decimal Price = 0m,
-        string Currency = "USD");
+        string Currency = "USD",
+        string? ChannelAccountId = null);
 }

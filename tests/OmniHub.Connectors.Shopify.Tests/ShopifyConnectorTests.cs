@@ -297,6 +297,30 @@ public sealed class ShopifyConnectorTests
         Assert.Equal(["shpat_minted_24h", "shpat_minted_24h"], seenAccessTokens);
     }
 
+    [Fact]
+    public async Task Webhook_Declares_Header_Metadata_And_Maps_Cancelled_Topic_Inside_Connector()
+    {
+        var tenantId = TenantId.New();
+        var shop = new ChannelAccountConfig(
+            tenantId, "shopify", "shop-main",
+            new Uri("https://demo-shop.myshopify.com"),
+            "shpat_demo", "shpss_demo");
+
+        await using var provider = BuildProvider([shop], _ => new HttpResponseMessage(HttpStatusCode.OK));
+        var orderProvider = provider.GetRequiredService<IOrderProvider>();
+
+        Assert.Equal("X-Shopify-Hmac-Sha256", orderProvider.WebhookSignatureHeaderName);
+        Assert.Equal("X-Shopify-Topic", orderProvider.WebhookTopicHeaderName);
+
+        const string orderJson =
+            """{"id":5891002342,"name":"#1043","currency":"usd","updated_at":"2026-06-01T14:30:00Z","line_items":[{"sku":"MUG-RED-01","variant_id":99001,"quantity":1,"price":"19.99"}]}""";
+        var bodyBytes = Encoding.UTF8.GetBytes(orderJson);
+        var validSig = Convert.ToBase64String(HMACSHA256.HashData(Encoding.UTF8.GetBytes(shop.WebhookSecret), bodyBytes));
+
+        var cancelled = await orderProvider.ParseWebhookAsync(tenantId, "shop-main", bodyBytes, validSig, "orders/cancelled");
+        Assert.True(cancelled.IsCancelled);
+    }
+
     private static ServiceProvider BuildProvider(
         IReadOnlyList<ChannelAccountConfig> accounts,
         Func<HttpRequestMessage, HttpResponseMessage> responder,

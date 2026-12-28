@@ -4,7 +4,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
@@ -20,15 +19,9 @@
     <ProjectReference Include="..\..\Modules\Automation\OmniHub.Automation.Module\OmniHub.Automation.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Catalog\OmniHub.Catalog.Module\OmniHub.Catalog.Module.csproj" />
     <ProjectReference Include="..\..\Modules\ControlPlane\OmniHub.ControlPlane.Module\OmniHub.ControlPlane.Module.csproj" />
+    <ProjectReference Include="..\..\Modules\Integrations\OmniHub.Integrations.Module\OmniHub.Integrations.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Inventory\OmniHub.Inventory.Module\OmniHub.Inventory.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Invoicing\OmniHub.Invoicing.Module\OmniHub.Invoicing.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Orders\OmniHub.Orders.Module\OmniHub.Orders.Module.csproj" />
-    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
-    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
-    <ProjectReference Include="..\..\Connectors\OmniHub.Connectors.Vendure\OmniHub.Connectors.Vendure.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <EmbeddedResource Include="Integrations\Migrations\*.sql" />
   </ItemGroup>
 </Project>

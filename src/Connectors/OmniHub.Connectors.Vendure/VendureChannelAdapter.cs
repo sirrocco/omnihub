@@ -39,7 +39,8 @@ internal static class VendureMapper
 internal sealed class VendureChannelAdapter(
     IHttpClientFactory httpClientFactory,
     VendureRateLimiter rateLimiter,
-    IOptions<VendureOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
+    IOptions<VendureOptions> options,
+    IChannelAccountConfigResolver? configResolver = null) : IOrderProvider, IListingPublisher, IListingCatalogProvider
 {
     private const string PollOrdersQuery =
         """
@@ -99,14 +100,22 @@ internal sealed class VendureChannelAdapter(
 
     public string ChannelId => VendureMapper.Channel;
 
-    public Task<CanonicalOrderEvent> ParseWebhookAsync(
+    public string WebhookSignatureHeaderName => "X-Vendure-Signature";
+
+    public async Task<CanonicalOrderEvent> ParseWebhookAsync(
         TenantId tenantId,
         string channelAccountId,
         ReadOnlyMemory<byte> rawBody,
         string signatureHeader,
         CancellationToken ct = default)
     {
-        var secretBytes = Encoding.UTF8.GetBytes(options.Value.WebhookSecret);
+        var creds = await ResolveCredentialsAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(creds.WebhookSecret))
+        {
+            throw new UnauthorizedAccessException("Vendure webhook secret is not configured for this store account.");
+        }
+
+        var secretBytes = Encoding.UTF8.GetBytes(creds.WebhookSecret);
         var expectedHex = Convert.ToHexStringLower(HMACSHA256.HashData(secretBytes, rawBody.Span));
 
         var providedBytes = Encoding.UTF8.GetBytes(signatureHeader.Trim().ToLowerInvariant());
@@ -121,7 +130,7 @@ internal sealed class VendureChannelAdapter(
         var dto = JsonSerializer.Deserialize(rawBody.Span, VendureJsonContext.Default.VendureOrderDto)
             ?? throw new InvalidOperationException("Failed to deserialize Vendure webhook order payload.");
 
-        return Task.FromResult(VendureMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span)));
+        return VendureMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span));
     }
 
     public async Task<OrderPollPage> PollOrdersSinceAsync(
@@ -130,20 +139,16 @@ internal sealed class VendureChannelAdapter(
         SyncCursor cursor,
         CancellationToken ct = default)
     {
+        var creds = await ResolveCredentialsAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+
         using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
             throw new InvalidOperationException("Per-tenant Vendure rate limit exceeded.");
         }
 
-        var client = httpClientFactory.CreateClient(VendureConnectorRegistration.ReadClientName);
         var gql = new VendureGraphQlRequest(PollOrdersQuery, new Dictionary<string, object?> { ["updatedAfter"] = cursor.Value });
-
-        using var response = await client.PostAsJsonAsync(
-            new Uri(string.Empty, UriKind.Relative),
-            gql,
-            VendureJsonContext.Default.VendureGraphQlRequest,
-            ct).ConfigureAwait(false);
+        using var response = await SendGraphQlAsync(creds, gql, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
         var parsed = await response.Content.ReadFromJsonAsync(VendureJsonContext.Default.VendureOrdersResponse, ct)
@@ -167,24 +172,21 @@ internal sealed class VendureChannelAdapter(
             ? parsedSkip
             : 0;
 
+        var creds = await ResolveCredentialsAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+
         using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
             throw new InvalidOperationException("Per-tenant Vendure rate limit exceeded while syncing listings.");
         }
 
-        var client = httpClientFactory.CreateClient(VendureConnectorRegistration.ReadClientName);
         var gql = new VendureGraphQlRequest(FetchVariantsQuery, new Dictionary<string, object?>
         {
             ["skip"] = skip,
             ["take"] = pageSize,
         });
 
-        using var response = await client.PostAsJsonAsync(
-            new Uri(string.Empty, UriKind.Relative),
-            gql,
-            VendureJsonContext.Default.VendureGraphQlRequest,
-            ct).ConfigureAwait(false);
+        using var response = await SendGraphQlAsync(creds, gql, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
         var parsed = await response.Content.ReadFromJsonAsync(VendureJsonContext.Default.VendureCatalogVariantsResponse, ct)
@@ -268,6 +270,8 @@ internal sealed class VendureChannelAdapter(
         VendureGraphQlRequest request,
         CancellationToken ct)
     {
+        var creds = await ResolveCredentialsAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
+
         using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
@@ -275,12 +279,7 @@ internal sealed class VendureChannelAdapter(
             return new ListingSyncOutcome.RetryableFailure(retryAfter, "Local per-tenant Vendure rate limit reached.");
         }
 
-        var client = httpClientFactory.CreateClient(VendureConnectorRegistration.ReadClientName);
-        using var response = await client.PostAsJsonAsync(
-            new Uri(string.Empty, UriKind.Relative),
-            request,
-            VendureJsonContext.Default.VendureGraphQlRequest,
-            ct).ConfigureAwait(false);
+        using var response = await SendGraphQlAsync(creds, request, ct).ConfigureAwait(false);
 
         if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
         {
@@ -320,5 +319,47 @@ internal sealed class VendureChannelAdapter(
         }
 
         return new ListingSyncOutcome.Updated();
+    }
+
+    private async Task<HttpResponseMessage> SendGraphQlAsync(
+        VendureAccountCredentials creds,
+        VendureGraphQlRequest payload,
+        CancellationToken ct)
+    {
+        var client = httpClientFactory.CreateClient(VendureConnectorRegistration.ReadClientName);
+        using var request = new HttpRequestMessage(HttpMethod.Post, creds.AdminApiUri)
+        {
+            Content = JsonContent.Create(payload, VendureJsonContext.Default.VendureGraphQlRequest),
+        };
+        request.Options.Set(VendureAuthHandler.AccountCredentialsKey, creds);
+        return await client.SendAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<VendureAccountCredentials> ResolveCredentialsAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        CancellationToken ct)
+    {
+        if (configResolver is not null)
+        {
+            var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+            var validatedUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
+            var username = account.Settings?.GetValueOrDefault("adminUsername") ?? string.Empty;
+            var password = account.Secrets?.GetValueOrDefault("adminPassword") ?? account.AccessToken;
+            var webhookSecret = account.WebhookSecret;
+
+            return new VendureAccountCredentials(tenantId, channelAccountId, validatedUri, username, password, webhookSecret);
+        }
+
+        // Single-store fallback for local demos and unit tests without an account store.
+        var opts = options.Value;
+        var fallbackUri = OutboundUrlValidator.ValidateAndParse(opts.AdminApiUrl, opts.AllowLocalEndpoints);
+        return new VendureAccountCredentials(
+            tenantId,
+            channelAccountId,
+            fallbackUri,
+            opts.AdminUsername,
+            opts.AdminPassword,
+            opts.WebhookSecret);
     }
 }

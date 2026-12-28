@@ -138,11 +138,24 @@ internal sealed partial class ShopifyChannelAdapter(
 {
     public string ChannelId => ShopifyMapper.Channel;
 
+    public string WebhookSignatureHeaderName => "X-Shopify-Hmac-Sha256";
+
+    public string? WebhookTopicHeaderName => "X-Shopify-Topic";
+
+    public Task<CanonicalOrderEvent> ParseWebhookAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        ReadOnlyMemory<byte> rawBody,
+        string signatureHeader,
+        CancellationToken ct = default) =>
+        ParseWebhookAsync(tenantId, channelAccountId, rawBody, signatureHeader, webhookTopic: null, ct);
+
     public async Task<CanonicalOrderEvent> ParseWebhookAsync(
         TenantId tenantId,
         string channelAccountId,
         ReadOnlyMemory<byte> rawBody,
         string signatureHeader,
+        string? webhookTopic,
         CancellationToken ct = default)
     {
         var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
@@ -176,7 +189,18 @@ internal sealed partial class ShopifyChannelAdapter(
         var dto = JsonSerializer.Deserialize(rawBody.Span, ShopifyJsonContext.Default.ShopifyOrderDto)
             ?? throw new InvalidOperationException("Failed to deserialize Shopify webhook order payload.");
 
-        return ShopifyMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span));
+        var canonical = ShopifyMapper.ToCanonicalOrder(tenantId, dto, Encoding.UTF8.GetString(rawBody.Span));
+        var normalizedTopic = webhookTopic?.Trim().ToLowerInvariant();
+        if (string.Equals(normalizedTopic, "orders/cancelled", StringComparison.Ordinal))
+        {
+            canonical = canonical with { IsCancelled = true };
+        }
+        else if (string.Equals(normalizedTopic, "orders/fulfilled", StringComparison.Ordinal))
+        {
+            canonical = canonical with { IsFulfilled = true };
+        }
+
+        return canonical;
     }
 
     public async Task<OrderPollPage> PollOrdersSinceAsync(
@@ -513,6 +537,7 @@ internal sealed partial class ShopifyChannelAdapter(
             $"/admin/api/{options.Value.ApiVersion}/orders/{Uri.EscapeDataString(externalOrderId)}/fulfillments.json",
             body,
             ShopifyJsonContext.Default.ShopifyCreateFulfillmentRequest,
+            ShopifyConnectorRegistration.SideEffectClientName,
             ct).ConfigureAwait(false);
     }
 
@@ -522,6 +547,23 @@ internal sealed partial class ShopifyChannelAdapter(
         string relativePath,
         TBody body,
         JsonTypeInfo<TBody> jsonTypeInfo,
+        CancellationToken ct) =>
+        await SendUpdateAsync(
+            account,
+            method,
+            relativePath,
+            body,
+            jsonTypeInfo,
+            ShopifyConnectorRegistration.ReadClientName,
+            ct).ConfigureAwait(false);
+
+    private async Task<ListingSyncOutcome> SendUpdateAsync<TBody>(
+        ChannelAccountConfig account,
+        HttpMethod method,
+        string relativePath,
+        TBody body,
+        JsonTypeInfo<TBody> jsonTypeInfo,
+        string httpClientName,
         CancellationToken ct)
     {
         var baseUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
@@ -534,7 +576,7 @@ internal sealed partial class ShopifyChannelAdapter(
         }
 
         var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
-        var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
+        var client = httpClientFactory.CreateClient(httpClientName);
         using var request = CreateAuthenticatedRequest(method, new Uri(baseUri, relativePath), accessToken);
         request.Content = JsonContent.Create(body, jsonTypeInfo);
 

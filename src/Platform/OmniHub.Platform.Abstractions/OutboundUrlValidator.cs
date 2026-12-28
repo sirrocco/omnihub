@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 
-namespace OmniHub.Connectors.Sdk;
+namespace OmniHub.Platform.Abstractions;
 
 /// <summary>
 /// Validates outbound connector URLs to prevent SSRF (OWASP API7).

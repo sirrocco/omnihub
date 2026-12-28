@@ -26,7 +26,8 @@ public sealed record UpsertChannelListingCommand(
     Guid SkuId,
     long PackMultiplier = 1,
     decimal Price = 0m,
-    string Currency = "USD");
+    string Currency = "USD",
+    string ChannelAccountId = "default");
 
 public sealed record ChannelListingDto(
     Guid ListingId,
@@ -36,7 +37,8 @@ public sealed record ChannelListingDto(
     Guid SkuId,
     long PackMultiplier,
     decimal Price,
-    string Currency);
+    string Currency,
+    string ChannelAccountId = "default");
 
 public sealed record ExternalOrderLineInput(string ExternalSku, long Quantity);
 
@@ -60,7 +62,8 @@ public sealed record ImportChannelListingsCommand(
     TenantId TenantId,
     string ChannelId,
     IReadOnlyList<ImportedChannelListingInput> Listings,
-    bool CreateMissingSkus = false);
+    bool CreateMissingSkus = false,
+    string ChannelAccountId = "default");
 
 public sealed record UnmatchedChannelListingDto(
     string ExternalListingId,
@@ -89,6 +92,7 @@ public interface ICatalogService
     Task SetBundleComponentsAsync(TenantId tenantId, Guid bundleSkuId, IReadOnlyList<BundleComponentInput> components, CancellationToken ct = default);
     Task<ChannelListingDto> UpsertChannelListingAsync(UpsertChannelListingCommand command, CancellationToken ct = default);
     Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(TenantId tenantId, string channelId, IReadOnlyList<ExternalOrderLineInput> lines, CancellationToken ct = default);
+    Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(TenantId tenantId, string channelId, string channelAccountId, IReadOnlyList<ExternalOrderLineInput> lines, CancellationToken ct = default);
     Task<IReadOnlyList<ChannelListingDto>> GetListingsForSkuAsync(TenantId tenantId, Guid skuId, CancellationToken ct = default);
     Task<IReadOnlyList<SkuDto>> ListSkusAsync(TenantId tenantId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, SkuDto>> GetSkusByIdsAsync(TenantId tenantId, IReadOnlyList<Guid> skuIds, CancellationToken ct = default);

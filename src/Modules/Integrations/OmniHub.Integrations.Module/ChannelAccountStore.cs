@@ -1,56 +1,75 @@
 using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.DataProtection;
-using OmniHub.Connectors.Sdk;
+using Microsoft.Extensions.Configuration;
+using OmniHub.Integrations.Contracts;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
 
-namespace OmniHub.Api.Integrations;
-
-internal sealed record ChannelAccountSummaryDto(
-    string ChannelId,
-    string AccountId,
-    string DisplayName,
-    string BaseUrl,
-    IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyList<string> ConfiguredSecrets,
-    bool Enabled,
-    DateTimeOffset UpdatedAt);
-
-internal sealed record CreateChannelAccountCommand(
-    TenantId TenantId,
-    string ChannelId,
-    string DisplayName,
-    string BaseUrl,
-    IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyDictionary<string, string> Secrets,
-    bool Enabled = true);
-
-internal sealed record UpsertChannelAccountCommand(
-    TenantId TenantId,
-    string ChannelId,
-    string AccountId,
-    string DisplayName,
-    string BaseUrl,
-    IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyDictionary<string, string> Secrets,
-    bool Enabled = true);
-
-internal interface IChannelAccountStore
-{
-    Task<IReadOnlyList<ChannelAccountSummaryDto>> ListAccountsAsync(TenantId tenantId, CancellationToken ct = default);
-    Task<ChannelAccountSummaryDto> CreateAccountAsync(CreateChannelAccountCommand command, CancellationToken ct = default);
-    Task<ChannelAccountSummaryDto> UpsertAccountAsync(UpsertChannelAccountCommand command, CancellationToken ct = default);
-    Task<bool> DeleteAccountAsync(TenantId tenantId, string channelId, string accountId, CancellationToken ct = default);
-}
+namespace OmniHub.Integrations.Module;
 
 internal sealed class PostgresChannelAccountStore(
     ITenantDbRouter dbRouter,
     IDataProtectionProvider dataProtectionProvider,
     IConfiguration configuration,
-    TimeProvider timeProvider) : IChannelAccountStore, IChannelAccountConfigResolver
+    TimeProvider timeProvider) : IChannelAccountStore
 {
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector("OmniHub.ChannelAccounts.Secrets.v1");
+
+    private static readonly IReadOnlyList<ChannelDescriptorDto> BuiltInChannels =
+    [
+        new(
+            "shopify",
+            "Shopify Admin API (REST + Webhooks)",
+            "Webstore",
+            SupportsListingSync: true,
+            ConfigFields:
+            [
+                new("baseUrl", "Store URL", "url", Required: true,
+                    Placeholder: "https://your-store.myshopify.com",
+                    HelpText: "Your permanent .myshopify.com URL (from Settings -> Domains)."),
+                new("clientId", "Client ID (Dev Dashboard App)", "text", Required: false,
+                    Placeholder: "32-character Client ID",
+                    HelpText: "Used with Client Secret to automatically fetch and refresh 24h access tokens."),
+                new("clientSecret", "Client Secret (Dev Dashboard App)", "secret", Required: false,
+                    Placeholder: "shpss_...",
+                    HelpText: "Exchanged via client_credentials grant; encrypted at rest."),
+                new("accessToken", "Static Admin API Token (Legacy)", "secret", Required: false,
+                    Placeholder: "shpat_...",
+                    HelpText: "Optional: only needed if using a legacy static token instead of Client ID + Secret."),
+                new("webhookSecret", "Webhook Signing Secret", "secret", Required: false,
+                    Placeholder: "Signing key from Settings -> Notifications -> Webhooks",
+                    HelpText: "Used to verify X-Shopify-Hmac-Sha256 on inbound webhooks."),
+                new("locationId", "Inventory Location ID", "number", Required: false,
+                    Placeholder: "e.g. 68492019283",
+                    HelpText: "Required only in Live Mode when pushing stock back to Shopify."),
+                new("currency", "Store Currency", "select", Required: false,
+                    Options: ["USD", "EUR", "GBP", "RON", "PLN"]),
+            ]),
+        new(
+            "vendure",
+            "Vendure Webstore (GraphQL)",
+            "Webstore",
+            SupportsListingSync: true,
+            ConfigFields:
+            [
+                new("baseUrl", "Admin GraphQL API URL", "url", Required: true,
+                    Placeholder: "http://localhost:3000/admin-api",
+                    HelpText: "Full URL to your Vendure /admin-api endpoint."),
+                new("adminUsername", "Admin Username", "text", Required: true,
+                    Placeholder: "superadmin"),
+                new("adminPassword", "Admin Password", "secret", Required: true,
+                    Placeholder: "••••••••"),
+                new("webhookSecret", "Webhook HMAC Secret", "secret", Required: false,
+                    Placeholder: "vendure-webhook-secret"),
+            ]),
+    ];
+
+    public IReadOnlyList<ChannelDescriptorDto> ListChannelDescriptors() => BuiltInChannels;
+
+    public ChannelDescriptorDto? FindChannelDescriptor(string channelId) =>
+        BuiltInChannels.FirstOrDefault(d =>
+            string.Equals(d.ChannelId, channelId.Trim(), StringComparison.OrdinalIgnoreCase));
 
     public async Task<IReadOnlyList<ChannelAccountSummaryDto>> ListAccountsAsync(TenantId tenantId, CancellationToken ct = default)
     {
@@ -145,7 +164,6 @@ internal sealed class PostgresChannelAccountStore(
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal);
 
-        // Pick the first unused slug for this tenant+channel, with ON CONFLICT DO NOTHING to stay race-safe.
         var suffix = 1;
         for (var attempt = 0; attempt < 20; attempt++)
         {
@@ -206,34 +224,6 @@ internal sealed class PostgresChannelAccountStore(
         throw new InvalidOperationException("Unable to allocate a unique store account slug for this tenant.");
     }
 
-    private static string GenerateSlug(string displayName, string fallback)
-    {
-        var chars = new List<char>(displayName.Length);
-        var lastWasDash = false;
-
-        foreach (var ch in displayName.ToLowerInvariant())
-        {
-            if (ch is (>= 'a' and <= 'z') or (>= '0' and <= '9'))
-            {
-                chars.Add(ch);
-                lastWasDash = false;
-            }
-            else if (!lastWasDash && chars.Count > 0)
-            {
-                chars.Add('-');
-                lastWasDash = true;
-            }
-
-            if (chars.Count >= 40)
-            {
-                break;
-            }
-        }
-
-        var slug = new string(chars.ToArray()).Trim('-');
-        return string.IsNullOrWhiteSpace(slug) ? fallback : slug;
-    }
-
     public async Task<ChannelAccountSummaryDto> UpsertAccountAsync(
         UpsertChannelAccountCommand command,
         CancellationToken ct = default)
@@ -258,7 +248,6 @@ internal sealed class PostgresChannelAccountStore(
         var now = timeProvider.GetUtcNow();
         await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
 
-        // Preserve existing encrypted secrets when updating non-secret settings (blank secret inputs do not wipe stored tokens).
         var existingEncrypted = await tx.Connection.QuerySingleOrDefaultAsync<string?>(
             new CommandDefinition(
                 """
@@ -371,10 +360,10 @@ internal sealed class PostgresChannelAccountStore(
         return affected > 0;
     }
 
-    public async ValueTask<ChannelAccountConfig> GetRequiredConfigAsync(
+    public async Task<ResolvedChannelAccountDto> GetResolvedAccountAsync(
         TenantId tenantId,
         string channelId,
-        string channelAccountId,
+        string accountId,
         CancellationToken ct = default)
     {
         if (tenantId.IsEmpty)
@@ -383,7 +372,7 @@ internal sealed class PostgresChannelAccountStore(
         }
 
         var normalizedChannel = channelId.Trim().ToLowerInvariant();
-        var normalizedAccount = channelAccountId.Trim();
+        var normalizedAccount = accountId.Trim();
 
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
         var row = await conn.QuerySingleOrDefaultAsync<AccountFullRow>(
@@ -410,39 +399,73 @@ internal sealed class PostgresChannelAccountStore(
 
             var settings = ParseSettings(row.SettingsJson);
             var secrets = DecryptSecrets(row.EncryptedSecrets);
-            return new ChannelAccountConfig(
+            return new ResolvedChannelAccountDto(
                 tenantId,
                 normalizedChannel,
                 normalizedAccount,
-                new Uri(row.BaseUrl, UriKind.Absolute),
+                row.BaseUrl,
                 secrets.GetValueOrDefault("accessToken") ?? string.Empty,
                 secrets.GetValueOrDefault("webhookSecret") ?? string.Empty,
-                settings.Count > 0 ? settings : null,
-                secrets.Count > 0 ? secrets : null);
+                settings,
+                secrets);
         }
 
         // Fall back to structured configuration / user-secrets for local dev overrides.
         var section = configuration.GetSection($"ChannelAccounts:{tenantId.Value}:{normalizedChannel}:{normalizedAccount}");
         var baseUrlRaw = section["BaseUrl"];
-        if (!string.IsNullOrWhiteSpace(baseUrlRaw) && Uri.TryCreate(baseUrlRaw, UriKind.Absolute, out var baseUrl))
+        if (!string.IsNullOrWhiteSpace(baseUrlRaw) && Uri.TryCreate(baseUrlRaw, UriKind.Absolute, out _))
         {
             var settingsSection = section.GetSection("Settings");
             var settings = settingsSection.GetChildren()
                 .Where(c => c.Value is not null)
                 .ToDictionary(c => c.Key, c => c.Value!, StringComparer.OrdinalIgnoreCase);
 
-            return new ChannelAccountConfig(
+            var secretsSection = section.GetSection("Secrets");
+            var secrets = secretsSection.GetChildren()
+                .Where(c => c.Value is not null)
+                .ToDictionary(c => c.Key, c => c.Value!, StringComparer.OrdinalIgnoreCase);
+
+            return new ResolvedChannelAccountDto(
                 tenantId,
                 normalizedChannel,
                 normalizedAccount,
-                baseUrl,
-                section["AccessToken"] ?? string.Empty,
-                section["WebhookSecret"] ?? string.Empty,
-                settings.Count > 0 ? settings : null);
+                baseUrlRaw,
+                section["AccessToken"] ?? secrets.GetValueOrDefault("accessToken") ?? string.Empty,
+                section["WebhookSecret"] ?? secrets.GetValueOrDefault("webhookSecret") ?? string.Empty,
+                settings,
+                secrets);
         }
 
         throw new InvalidOperationException(
             $"No store account configuration found for channel '{normalizedChannel}' (account '{normalizedAccount}'). Configure it on the Integrations page first.");
+    }
+
+    private static string GenerateSlug(string displayName, string fallback)
+    {
+        var chars = new List<char>(displayName.Length);
+        var lastWasDash = false;
+
+        foreach (var ch in displayName.ToLowerInvariant())
+        {
+            if (ch is (>= 'a' and <= 'z') or (>= '0' and <= '9'))
+            {
+                chars.Add(ch);
+                lastWasDash = false;
+            }
+            else if (!lastWasDash && chars.Count > 0)
+            {
+                chars.Add('-');
+                lastWasDash = true;
+            }
+
+            if (chars.Count >= 40)
+            {
+                break;
+            }
+        }
+
+        var slug = new string(chars.ToArray()).Trim('-');
+        return string.IsNullOrWhiteSpace(slug) ? fallback : slug;
     }
 
     private Dictionary<string, string> DecryptSecrets(string? encrypted)

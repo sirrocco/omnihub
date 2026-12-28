@@ -101,6 +101,38 @@ internal sealed class TenantDbRouter(
         }
     }
 
+    public async Task<DbConnection> OpenCellConnectionAsync(string cellId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(cellId))
+        {
+            throw new ArgumentException("CellId cannot be empty.", nameof(cellId));
+        }
+
+        var source = GetCellDataSource(cellId.Trim());
+        return await source.OpenConnectionAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<ITenantDbTransaction> BeginCellTransactionAsync(string cellId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(cellId))
+        {
+            throw new ArgumentException("CellId cannot be empty.", nameof(cellId));
+        }
+
+        var source = GetCellDataSource(cellId.Trim());
+        var connection = await source.OpenConnectionAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+            return new TenantDbTransaction(connection, transaction);
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
     public async Task<DbConnection> OpenControlPlaneConnectionAsync(CancellationToken ct = default) =>
         await _controlPlaneSource.Value.OpenConnectionAsync(ct).ConfigureAwait(false);
 

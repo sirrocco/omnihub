@@ -629,6 +629,101 @@ internal sealed class InventoryLedger(
                 cancellationToken: ct)).ConfigureAwait(false);
 
         var ledgerId = Guid.CreateVersion7();
+        var adjustmentBinId = command.BinId is { } bid && bid != Guid.Empty
+            ? bid
+            : Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var currency = !string.IsNullOrWhiteSpace(command.Currency) && command.Currency.Trim().Length == 3
+            ? command.Currency.Trim().ToUpperInvariant()
+            : "USD";
+
+        // Keep inventory_cost_layers aligned with inventory_balances (Global Lock Hierarchy Step 4).
+        Guid? adjustedLayerId = null;
+        if (command.DeltaQuantity > 0)
+        {
+            adjustedLayerId = Guid.CreateVersion7();
+            await tx.Connection.ExecuteAsync(
+                new CommandDefinition(
+                    """
+                    INSERT INTO inventory_cost_layers (
+                        layer_id, tenant_id, warehouse_id, bin_id, sku_id, batch_number, expiry_date,
+                        received_at, initial_qty, remaining_qty, unit_cost, currency, po_id, created_at
+                    )
+                    VALUES (
+                        @LayerId, @TenantId, @WarehouseId, @BinId, @SkuId, 'ADJUST', NULL,
+                        @Now, @Qty, @Qty, @UnitCost, @Currency, NULL, @Now
+                    );
+                    """,
+                    new
+                    {
+                        LayerId = adjustedLayerId.Value,
+                        TenantId = command.TenantId.Value,
+                        command.WarehouseId,
+                        BinId = adjustmentBinId,
+                        command.SkuId,
+                        Qty = command.DeltaQuantity,
+                        UnitCost = Math.Max(0m, command.UnitCost),
+                        Currency = currency,
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
+        else
+        {
+            var layers = (await tx.Connection.QueryAsync<CostLayerRow>(
+                new CommandDefinition(
+                    """
+                    SELECT layer_id AS LayerId, remaining_qty AS RemainingQty, unit_cost AS UnitCost, currency AS Currency
+                    FROM inventory_cost_layers
+                    WHERE tenant_id = @TenantId
+                      AND warehouse_id = @WarehouseId
+                      AND sku_id = @SkuId
+                      AND remaining_qty > 0
+                    ORDER BY received_at ASC, layer_id ASC
+                    FOR UPDATE;
+                    """,
+                    new { TenantId = command.TenantId.Value, command.WarehouseId, command.SkuId },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false)).ToArray();
+
+            var toDeduct = Math.Abs(command.DeltaQuantity);
+            var layerIds = new List<Guid>();
+            var deductQtys = new List<long>();
+
+            foreach (var layer in layers)
+            {
+                if (toDeduct == 0)
+                {
+                    break;
+                }
+
+                var take = Math.Min(toDeduct, layer.RemainingQty);
+                layerIds.Add(layer.LayerId);
+                deductQtys.Add(take);
+                toDeduct -= take;
+            }
+
+            if (layerIds.Count > 0)
+            {
+                await tx.Connection.ExecuteAsync(
+                    new CommandDefinition(
+                        """
+                        UPDATE inventory_cost_layers cl
+                        SET remaining_qty = cl.remaining_qty - d.qty
+                        FROM unnest(@LayerIds::uuid[], @DeductQtys::bigint[]) AS d(layer_id, qty)
+                        WHERE cl.layer_id = d.layer_id
+                          AND cl.tenant_id = @TenantId;
+                        """,
+                        new
+                        {
+                            TenantId = command.TenantId.Value,
+                            LayerIds = layerIds.ToArray(),
+                            DeductQtys = deductQtys.ToArray(),
+                        },
+                        tx.Transaction,
+                        cancellationToken: ct)).ConfigureAwait(false);
+            }
+        }
 
         await tx.Connection.ExecuteAsync(
             new CommandDefinition(
@@ -639,7 +734,7 @@ internal sealed class InventoryLedger(
                     idempotency_key, created_at
                 )
                 VALUES (
-                    @LedgerId, @TenantId, @WarehouseId, NULL, @SkuId, NULL, 'ADJUST'::inventory_movement_type,
+                    @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'ADJUST'::inventory_movement_type,
                     @Delta, 0, NULL, NULL, 'ADJUSTMENT', @LedgerId,
                     @IdempotencyKey, @Now
                 );
@@ -649,7 +744,9 @@ internal sealed class InventoryLedger(
                     LedgerId = ledgerId,
                     TenantId = command.TenantId.Value,
                     command.WarehouseId,
+                    BinId = command.DeltaQuantity > 0 ? adjustmentBinId : (Guid?)null,
                     command.SkuId,
+                    LayerId = adjustedLayerId,
                     Delta = command.DeltaQuantity,
                     command.IdempotencyKey,
                     Now = now,
