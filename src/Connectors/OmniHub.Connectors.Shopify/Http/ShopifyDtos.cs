@@ -28,8 +28,8 @@ internal sealed record ShopifyOrderLineDto(
 internal sealed record ShopifyOrderDto(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("name")] string? Name,
-    [property: JsonPropertyName("currency")] string Currency,
-    [property: JsonPropertyName("updated_at")] string UpdatedAt,
+    [property: JsonPropertyName("currency")] string? Currency,
+    [property: JsonPropertyName("updated_at")] string? UpdatedAt,
     [property: JsonPropertyName("line_items")] IReadOnlyList<ShopifyOrderLineDto> LineItems);
 
 internal sealed record ShopifyOrdersListResponse(
@@ -74,7 +74,7 @@ internal sealed record ShopifyFulfillmentBody(
 internal sealed record ShopifyCreateFulfillmentRequest(
     [property: JsonPropertyName("fulfillment")] ShopifyFulfillmentBody Fulfillment);
 
-[JsonSourceGenerationOptions]
+[JsonSourceGenerationOptions(NumberHandling = JsonNumberHandling.AllowReadingFromString)]
 [JsonSerializable(typeof(ShopifyOrderDto))]
 [JsonSerializable(typeof(ShopifyOrdersListResponse))]
 [JsonSerializable(typeof(ShopifyProductsListResponse))]

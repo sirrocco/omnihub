@@ -22,7 +22,9 @@ internal static class ShopifyMapper
         string? rawPayload = null)
     {
         var externalOrderId = dto.Id.ToString(CultureInfo.InvariantCulture);
-        var currency = dto.Currency.Trim().ToUpperInvariant();
+        var currency = !string.IsNullOrWhiteSpace(dto.Currency) && dto.Currency.Trim().Length == 3
+            ? dto.Currency.Trim().ToUpperInvariant()
+            : "USD";
 
         var lines = dto.LineItems
             .Select(li =>
@@ -121,7 +123,9 @@ internal sealed class ShopifyChannelAdapter(
 
         var items = parsed?.Orders ?? [];
         var canonical = items.Select(o => ShopifyMapper.ToCanonicalOrder(tenantId, o)).ToArray();
-        var nextCursor = items.Count > 0 ? items[^1].UpdatedAt : cursor.Value;
+        var nextCursor = items.Count > 0 && !string.IsNullOrWhiteSpace(items[^1].UpdatedAt)
+            ? items[^1].UpdatedAt!
+            : cursor.Value;
 
         return new OrderPollPage(canonical, new SyncCursor(nextCursor));
     }
