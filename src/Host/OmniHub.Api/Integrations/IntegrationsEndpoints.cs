@@ -205,14 +205,19 @@ internal static class IntegrationsEndpoints
 
             foreach (var order in page.Orders)
             {
-                var result = await orderIntake.IngestAsync(
-                    new IngestOrderCommand(
-                        tenant.TenantId,
-                        order.ChannelId,
-                        order.ExternalOrderId,
-                        warehouseId,
-                        order.Lines.Select(l => new IngestOrderLine(l.ExternalSku, l.Quantity, l.UnitPrice, l.Currency)).ToArray()),
-                    ct).ConfigureAwait(false);
+                var result = await orderIntake.IngestAsync(ToIngestOrderCommand(order, warehouseId), ct)
+                    .ConfigureAwait(false);
+
+                var finalStatus = result.Status;
+                if (result.AlreadyIngested || order.IsCancelled || order.IsFulfilled)
+                {
+                    var lifecycle = await orderIntake.SyncExternalLifecycleAsync(
+                        ToLifecycleCommand(order, webhookTopic: null), ct).ConfigureAwait(false);
+                    if (lifecycle.Status is not null)
+                    {
+                        finalStatus = lifecycle.Status;
+                    }
+                }
 
                 if (result.AlreadyIngested)
                 {
@@ -223,7 +228,7 @@ internal static class IntegrationsEndpoints
                     ingested++;
                 }
 
-                switch (result.Status)
+                switch (finalStatus)
                 {
                     case "RESERVED": reserved++; break;
                     case "UNMAPPED": unmapped++; break;
@@ -304,20 +309,30 @@ internal static class IntegrationsEndpoints
                 signatureHeader,
                 ct).ConfigureAwait(false);
 
-            var ingestResult = await orderIntake.IngestAsync(
-                new IngestOrderCommand(
-                    canonical.TenantId,
-                    canonical.ChannelId,
-                    canonical.ExternalOrderId,
-                    DefaultWarehouseId,
-                    canonical.Lines.Select(l => new IngestOrderLine(l.ExternalSku, l.Quantity, l.UnitPrice, l.Currency)).ToArray()),
-                ct).ConfigureAwait(false);
+            var webhookTopic = httpRequest.Headers["X-Shopify-Topic"].FirstOrDefault()?.Trim().ToLowerInvariant();
+            var ingestResult = await orderIntake.IngestAsync(ToIngestOrderCommand(canonical, DefaultWarehouseId), ct)
+                .ConfigureAwait(false);
+
+            var finalStatus = ingestResult.Status;
+            if (ingestResult.AlreadyIngested ||
+                canonical.IsCancelled ||
+                canonical.IsFulfilled ||
+                webhookTopic is "orders/cancelled" or "orders/fulfilled" or "orders/updated")
+            {
+                var lifecycle = await orderIntake.SyncExternalLifecycleAsync(
+                    ToLifecycleCommand(canonical, webhookTopic), ct).ConfigureAwait(false);
+                if (lifecycle.Status is not null)
+                {
+                    finalStatus = lifecycle.Status;
+                }
+            }
 
             return Results.Ok(new
             {
                 orderId = ingestResult.OrderId,
-                status = ingestResult.Status,
+                status = finalStatus,
                 alreadyIngested = ingestResult.AlreadyIngested,
+                topic = webhookTopic,
             });
         }).WithTags("Webhooks");
 
@@ -357,6 +372,63 @@ internal static class IntegrationsEndpoints
 
         return (baseUrl, settings, secrets);
     }
+
+    private static OrderShippingAddressDto? MapShippingAddress(CanonicalShippingAddress? addr) =>
+        addr is null
+            ? null
+            : new OrderShippingAddressDto(
+                addr.RecipientName,
+                addr.Company,
+                addr.Address1,
+                addr.Address2,
+                addr.City,
+                addr.Province,
+                addr.PostalCode,
+                addr.Country,
+                addr.Phone);
+
+    private static IngestOrderCommand ToIngestOrderCommand(CanonicalOrderEvent order, Guid warehouseId) =>
+        new(
+            order.TenantId,
+            order.ChannelId,
+            order.ExternalOrderId,
+            warehouseId,
+            order.Lines.Select(l => new IngestOrderLine(l.ExternalSku, l.Quantity, l.UnitPrice, l.Currency)).ToArray(),
+            order.ExternalOrderNumber,
+            order.PlacedAt,
+            order.CustomerName,
+            order.CustomerEmail,
+            order.CustomerPhone,
+            MapShippingAddress(order.ShippingAddress),
+            order.TotalAmount,
+            order.Currency,
+            order.FinancialStatus,
+            order.PaymentMethod,
+            order.IsCashOnDelivery,
+            order.CustomerNote);
+
+    private static SyncExternalOrderLifecycleCommand ToLifecycleCommand(CanonicalOrderEvent order, string? webhookTopic) =>
+        new(
+            order.TenantId,
+            order.ChannelId,
+            order.ExternalOrderId,
+            order.ExternalOrderNumber,
+            order.PlacedAt,
+            order.CustomerName,
+            order.CustomerEmail,
+            order.CustomerPhone,
+            MapShippingAddress(order.ShippingAddress),
+            order.TotalAmount,
+            order.Currency,
+            order.FinancialStatus,
+            order.PaymentMethod,
+            order.IsCashOnDelivery,
+            order.CustomerNote,
+            IsCancelled: order.IsCancelled || string.Equals(webhookTopic, "orders/cancelled", StringComparison.OrdinalIgnoreCase),
+            CancelReason: order.CancelReason,
+            IsFulfilled: order.IsFulfilled || string.Equals(webhookTopic, "orders/fulfilled", StringComparison.OrdinalIgnoreCase),
+            CarrierCode: order.CarrierCode,
+            TrackingNumber: order.TrackingNumber);
 
     internal sealed record ChannelFieldDescriptorDto(
         string Key,

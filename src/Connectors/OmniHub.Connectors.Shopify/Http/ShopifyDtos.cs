@@ -27,11 +27,46 @@ internal sealed record ShopifyOrderLineDto(
     [property: JsonPropertyName("quantity")] long Quantity,
     [property: JsonPropertyName("price")] string Price);
 
+internal sealed record ShopifyCustomerDto(
+    [property: JsonPropertyName("first_name")] string? FirstName,
+    [property: JsonPropertyName("last_name")] string? LastName,
+    [property: JsonPropertyName("email")] string? Email,
+    [property: JsonPropertyName("phone")] string? Phone);
+
+internal sealed record ShopifyShippingAddressDto(
+    [property: JsonPropertyName("name")] string? Name,
+    [property: JsonPropertyName("company")] string? Company,
+    [property: JsonPropertyName("address1")] string? Address1,
+    [property: JsonPropertyName("address2")] string? Address2,
+    [property: JsonPropertyName("city")] string? City,
+    [property: JsonPropertyName("province")] string? Province,
+    [property: JsonPropertyName("zip")] string? Zip,
+    [property: JsonPropertyName("country")] string? Country,
+    [property: JsonPropertyName("phone")] string? Phone);
+
+internal sealed record ShopifyFulfillmentSummaryDto(
+    [property: JsonPropertyName("status")] string? Status,
+    [property: JsonPropertyName("tracking_company")] string? TrackingCompany,
+    [property: JsonPropertyName("tracking_number")] string? TrackingNumber);
+
 internal sealed record ShopifyOrderDto(
     [property: JsonPropertyName("id"), JsonConverter(typeof(FlexibleStringIdConverter))] string Id,
     [property: JsonPropertyName("name")] string? Name,
     [property: JsonPropertyName("currency")] string? Currency,
+    [property: JsonPropertyName("total_price")] string? TotalPrice,
+    [property: JsonPropertyName("financial_status")] string? FinancialStatus,
+    [property: JsonPropertyName("fulfillment_status")] string? FulfillmentStatus,
+    [property: JsonPropertyName("payment_gateway_names")] IReadOnlyList<string>? PaymentGatewayNames,
+    [property: JsonPropertyName("created_at")] string? CreatedAt,
     [property: JsonPropertyName("updated_at")] string? UpdatedAt,
+    [property: JsonPropertyName("cancelled_at")] string? CancelledAt,
+    [property: JsonPropertyName("cancel_reason")] string? CancelReason,
+    [property: JsonPropertyName("note")] string? Note,
+    [property: JsonPropertyName("email")] string? Email,
+    [property: JsonPropertyName("phone")] string? Phone,
+    [property: JsonPropertyName("customer")] ShopifyCustomerDto? Customer,
+    [property: JsonPropertyName("shipping_address")] ShopifyShippingAddressDto? ShippingAddress,
+    [property: JsonPropertyName("fulfillments")] IReadOnlyList<ShopifyFulfillmentSummaryDto>? Fulfillments,
     [property: JsonPropertyName("line_items")] IReadOnlyList<ShopifyOrderLineDto> LineItems);
 
 internal sealed record ShopifyOrdersListResponse(

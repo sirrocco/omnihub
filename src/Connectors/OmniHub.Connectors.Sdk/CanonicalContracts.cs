@@ -41,13 +41,41 @@ public sealed class ConnectorOperationException(string safeMessage, int? upstrea
 
 public sealed record CanonicalOrderLine(string ExternalSku, long Quantity, decimal UnitPrice, string Currency);
 
+public sealed record CanonicalShippingAddress(
+    string? RecipientName,
+    string? Company,
+    string? Address1,
+    string? Address2,
+    string? City,
+    string? Province,
+    string? PostalCode,
+    string? Country,
+    string? Phone);
+
 public sealed record CanonicalOrderEvent(
     TenantId TenantId,
     string ChannelId,
     string ExternalOrderId,
     string IdempotencyKey,
     IReadOnlyList<CanonicalOrderLine> Lines,
-    string? RawDiagnosticPayload = null);
+    string? RawDiagnosticPayload = null,
+    string? ExternalOrderNumber = null,
+    DateTimeOffset? PlacedAt = null,
+    string? CustomerName = null,
+    string? CustomerEmail = null,
+    string? CustomerPhone = null,
+    CanonicalShippingAddress? ShippingAddress = null,
+    decimal TotalAmount = 0m,
+    string Currency = "USD",
+    string? FinancialStatus = null,
+    string? PaymentMethod = null,
+    bool IsCashOnDelivery = false,
+    string? CustomerNote = null,
+    bool IsCancelled = false,
+    string? CancelReason = null,
+    bool IsFulfilled = false,
+    string? CarrierCode = null,
+    string? TrackingNumber = null);
 
 public sealed record OrderPollPage(IReadOnlyList<CanonicalOrderEvent> Orders, SyncCursor NextCursor);
 

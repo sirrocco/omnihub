@@ -31,6 +31,18 @@ export interface InventoryBalanceSnapshot {
   version: number;
 }
 
+export interface OrderShippingAddressDto {
+  recipientName?: string | null;
+  company?: string | null;
+  address1?: string | null;
+  address2?: string | null;
+  city?: string | null;
+  province?: string | null;
+  postalCode?: string | null;
+  country?: string | null;
+  phone?: string | null;
+}
+
 export interface OrderSummaryDto {
   orderId: string;
   channelId: string;
@@ -40,6 +52,13 @@ export interface OrderSummaryDto {
   statusReason?: string | null;
   trackingNumber?: string | null;
   createdAt: string;
+  externalOrderNumber?: string | null;
+  placedAt?: string | null;
+  customerName?: string | null;
+  totalAmount: number;
+  currency: string;
+  financialStatus?: string | null;
+  isCashOnDelivery: boolean;
 }
 
 export interface OrderResolvedLineDto {
@@ -52,6 +71,11 @@ export interface OrderResolvedLineDto {
 
 export interface OrderDetailDto extends OrderSummaryDto {
   carrierCode?: string | null;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  shippingAddress?: OrderShippingAddressDto | null;
+  paymentMethod?: string | null;
+  customerNote?: string | null;
   resolvedLines: OrderResolvedLineDto[];
 }
 

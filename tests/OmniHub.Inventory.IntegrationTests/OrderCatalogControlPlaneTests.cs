@@ -226,4 +226,80 @@ public sealed class OrderCatalogControlPlaneTests(InventoryPostgresFixture fixtu
         Assert.False(resolved.HasUnmapped);
         Assert.Equal(2, Assert.Single(resolved.LeafLines).Quantity);
     }
+
+    [Fact]
+    public async Task Orders_Persists_Rich_Details_And_Syncs_External_Cancellation_And_Fulfillment()
+    {
+        var (provider, _, ledger, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var catalog = provider.GetRequiredService<ICatalogService>();
+        var orders = provider.GetRequiredService<IOrderIntake>();
+
+        var tenantId = TenantId.New();
+        var warehouseId = Guid.CreateVersion7();
+        var binId = Guid.CreateVersion7();
+
+        var sku = await catalog.UpsertSkuAsync(new UpsertSkuCommand(tenantId, "ZOLA-MUG", "Zola Ceramic Mug"));
+        await catalog.UpsertChannelListingAsync(new UpsertChannelListingCommand(
+            tenantId, "shopify", "49001", "ZOLA-MUG", sku.SkuId, 1, 59.99m, "RON"));
+        await ledger.ReceiveAsync(new ReceiveInventoryCommand(tenantId, warehouseId, binId, sku.SkuId, 5, 20.00m, "RON", "seed-zola"));
+
+        var placedAt = new DateTimeOffset(2026, 12, 28, 18, 30, 0, TimeSpan.Zero);
+        var shipping = new OrderShippingAddressDto(
+            "Ion Popescu", null, "Str. Victoriei 10", "Ap. 4", "Bucuresti", "B", "010001", "Romania", "+40722000111");
+
+        // Order 1: Rich details + COD -> later cancelled externally -> releases reserved stock
+        var order1 = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-RICH-1", warehouseId,
+            [new IngestOrderLine("ZOLA-MUG", 2, 59.99m, "RON")],
+            ExternalOrderNumber: "#1042",
+            PlacedAt: placedAt,
+            CustomerName: "Ion Popescu",
+            CustomerEmail: "ion@example.ro",
+            CustomerPhone: "+40722000111",
+            ShippingAddress: shipping,
+            TotalAmount: 119.98m,
+            Currency: "RON",
+            FinancialStatus: "pending",
+            PaymentMethod: "Cash on Delivery (COD)",
+            IsCashOnDelivery: true,
+            CustomerNote: "Sunati inainte de livrare"));
+
+        Assert.Equal("RESERVED", order1.Status);
+        Assert.Equal(3, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.AvailableQty);
+
+        var detail1 = await orders.GetOrderAsync(tenantId, order1.OrderId);
+        Assert.NotNull(detail1);
+        Assert.Equal("#1042", detail1.ExternalOrderNumber);
+        Assert.Equal("Ion Popescu", detail1.CustomerName);
+        Assert.Equal("Bucuresti", detail1.ShippingAddress?.City);
+        Assert.True(detail1.IsCashOnDelivery);
+        Assert.Equal(119.98m, detail1.TotalAmount);
+        Assert.Equal("RON", detail1.Currency);
+        Assert.Equal("Zola Ceramic Mug", Assert.Single(detail1.ResolvedLines).ProductName);
+
+        var cancelled = await orders.SyncExternalLifecycleAsync(new SyncExternalOrderLifecycleCommand(
+            tenantId, "shopify", "SHP-RICH-1", IsCancelled: true, CancelReason: "customer"));
+        Assert.True(cancelled.Found);
+        Assert.Equal("CANCELLED", cancelled.Status);
+        Assert.True(cancelled.StockReleased);
+        Assert.Equal(5, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.AvailableQty);
+
+        // Order 2: External fulfillment attaches carrier + tracking and marks SHIPPED
+        var order2 = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-RICH-2", warehouseId,
+            [new IngestOrderLine("ZOLA-MUG", 1, 59.99m, "RON")],
+            ExternalOrderNumber: "#1043"));
+        Assert.Equal("RESERVED", order2.Status);
+
+        var fulfilled = await orders.SyncExternalLifecycleAsync(new SyncExternalOrderLifecycleCommand(
+            tenantId, "shopify", "SHP-RICH-2", IsFulfilled: true, CarrierCode: "Sameday", TrackingNumber: "SMD-998877"));
+        Assert.True(fulfilled.MarkedShipped);
+        Assert.Equal("SHIPPED", fulfilled.Status);
+
+        var detail2 = await orders.GetOrderAsync(tenantId, order2.OrderId);
+        Assert.Equal("Sameday", detail2!.CarrierCode);
+        Assert.Equal("SMD-998877", detail2.TrackingNumber);
+    }
 }

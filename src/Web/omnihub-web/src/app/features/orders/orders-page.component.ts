@@ -31,24 +31,38 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
           <table>
             <thead>
               <tr>
-                <th>External Order</th>
-                <th>Channel</th>
+                <th>Order</th>
+                <th>Customer</th>
+                <th>Total</th>
                 <th>Status</th>
-                <th>Created</th>
+                <th>Placed</th>
                 <th>Tracking</th>
               </tr>
             </thead>
             <tbody>
               @for (order of orders(); track order.orderId) {
                 <tr (click)="openOrder(order.orderId)" [class.selected]="selectedOrder()?.orderId === order.orderId">
-                  <td><code>{{ order.externalOrderId }}</code></td>
-                  <td>{{ order.channelId }}</td>
+                  <td>
+                    <strong>{{ order.externalOrderNumber || order.externalOrderId }}</strong>
+                    <div class="muted" style="font-size: 0.75rem;">{{ order.channelId }}</div>
+                  </td>
+                  <td>{{ order.customerName || '—' }}</td>
+                  <td>
+                    @if (order.totalAmount > 0) {
+                      <strong>{{ order.totalAmount | number:'1.2-2' }} {{ order.currency }}</strong>
+                    } @else {
+                      <span class="muted">—</span>
+                    }
+                    @if (order.isCashOnDelivery) {
+                      <div><span class="badge" style="background: #fef3c7; color: #92400e;">COD</span></div>
+                    }
+                  </td>
                   <td><span class="badge" [attr.data-status]="order.status">{{ order.status }}</span></td>
-                  <td class="muted">{{ order.createdAt | date:'yyyy-MM-dd HH:mm' }}</td>
+                  <td class="muted">{{ (order.placedAt || order.createdAt) | date:'yyyy-MM-dd HH:mm' }}</td>
                   <td>{{ order.trackingNumber ?? '—' }}</td>
                 </tr>
               } @empty {
-                <tr><td colspan="5" class="muted">No orders in this status.</td></tr>
+                <tr><td colspan="6" class="muted">No orders in this status.</td></tr>
               }
             </tbody>
           </table>
@@ -56,11 +70,62 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
 
         <aside class="card detail-panel stack">
           @if (selectedOrder(); as detail) {
-            <h2>Order {{ detail.externalOrderId }}</h2>
-            <p class="muted" style="margin: 0;">
+            <div>
+              <h2 style="margin: 0;">Order {{ detail.externalOrderNumber || detail.externalOrderId }}</h2>
+              @if (detail.externalOrderNumber) {
+                <small class="muted">External ID: <code>{{ detail.externalOrderId }}</code></small>
+              }
+            </div>
+
+            <div class="actions" style="align-items: center;">
               <span class="badge" [attr.data-status]="detail.status">{{ detail.status }}</span>
-              <span style="margin-left: 0.5rem;">Created {{ detail.createdAt | date:'yyyy-MM-dd HH:mm:ss' }}</span>
+              @if (detail.financialStatus) {
+                <span class="badge">{{ detail.financialStatus }}</span>
+              }
+              @if (detail.isCashOnDelivery) {
+                <span class="badge" style="background: #fef3c7; color: #92400e;">Cash on Delivery (COD)</span>
+              }
+              @if (detail.totalAmount > 0) {
+                <strong>{{ detail.totalAmount | number:'1.2-2' }} {{ detail.currency }}</strong>
+              }
+            </div>
+
+            <p class="muted" style="margin: 0;">
+              Placed {{ (detail.placedAt || detail.createdAt) | date:'yyyy-MM-dd HH:mm:ss' }}
+              @if (detail.paymentMethod) { &middot; {{ detail.paymentMethod }} }
             </p>
+
+            @if (detail.customerName || detail.shippingAddress) {
+              <div style="padding: 0.75rem; background: #f8fafc; border-radius: 0.375rem; font-size: 0.875rem;">
+                @if (detail.customerName) {
+                  <div><strong>{{ detail.customerName }}</strong></div>
+                }
+                @if (detail.customerPhone || detail.customerEmail) {
+                  <div class="muted">
+                    {{ detail.customerPhone || '' }}
+                    @if (detail.customerPhone && detail.customerEmail) { &middot; }
+                    {{ detail.customerEmail || '' }}
+                  </div>
+                }
+                @if (detail.shippingAddress; as addr) {
+                  <div style="margin-top: 0.35rem;">
+                    @if (addr.company) { <div>{{ addr.company }}</div> }
+                    <div>{{ addr.address1 }} @if (addr.address2) { , {{ addr.address2 }} }</div>
+                    <div>{{ addr.postalCode }} {{ addr.city }}@if (addr.province) {, {{ addr.province }}}@if (addr.country) {, {{ addr.country }}}</div>
+                  </div>
+                }
+              </div>
+            }
+
+            @if (detail.customerNote) {
+              <p class="alert" style="margin: 0;"><strong>Note:</strong> {{ detail.customerNote }}</p>
+            }
+
+            @if (detail.trackingNumber) {
+              <p class="muted" style="margin: 0;">
+                Shipment: <strong>{{ detail.carrierCode || detail.channelId }}</strong> &middot; <code>{{ detail.trackingNumber }}</code>
+              </p>
+            }
             @if (detail.statusReason) {
               <p class="alert warning">{{ detail.statusReason }}</p>
             }

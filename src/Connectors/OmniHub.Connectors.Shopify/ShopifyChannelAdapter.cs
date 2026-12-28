@@ -40,13 +40,91 @@ internal static class ShopifyMapper
             })
             .ToArray();
 
+        var totalAmount = decimal.TryParse(dto.TotalPrice, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedTotal)
+            ? parsedTotal
+            : lines.Sum(l => l.UnitPrice * l.Quantity);
+
+        DateTimeOffset? placedAt = DateTimeOffset.TryParse(dto.CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsedCreatedAt)
+            ? parsedCreatedAt.ToUniversalTime()
+            : null;
+
+        var customerName = FirstNonEmpty(
+            dto.ShippingAddress?.Name,
+            string.Join(" ", new[] { dto.Customer?.FirstName, dto.Customer?.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))));
+        var customerEmail = FirstNonEmpty(dto.Email, dto.Customer?.Email);
+        var customerPhone = FirstNonEmpty(dto.ShippingAddress?.Phone, dto.Phone, dto.Customer?.Phone);
+
+        var shippingAddress = dto.ShippingAddress is null
+            ? null
+            : new CanonicalShippingAddress(
+                dto.ShippingAddress.Name?.Trim(),
+                dto.ShippingAddress.Company?.Trim(),
+                dto.ShippingAddress.Address1?.Trim(),
+                dto.ShippingAddress.Address2?.Trim(),
+                dto.ShippingAddress.City?.Trim(),
+                dto.ShippingAddress.Province?.Trim(),
+                dto.ShippingAddress.Zip?.Trim(),
+                dto.ShippingAddress.Country?.Trim(),
+                dto.ShippingAddress.Phone?.Trim());
+
+        var paymentMethod = dto.PaymentGatewayNames is { Count: > 0 }
+            ? string.Join(", ", dto.PaymentGatewayNames.Where(g => !string.IsNullOrWhiteSpace(g)))
+            : null;
+
+        var isCod = IsCashOnDeliveryGateway(paymentMethod, dto.FinancialStatus);
+        var isCancelled = !string.IsNullOrWhiteSpace(dto.CancelledAt);
+
+        var latestFulfillment = dto.Fulfillments?
+            .LastOrDefault(f => !string.Equals(f.Status, "cancelled", StringComparison.OrdinalIgnoreCase));
+        var trackingNumber = latestFulfillment?.TrackingNumber?.Trim();
+        var carrierCode = latestFulfillment?.TrackingCompany?.Trim();
+        var isFulfilled = string.Equals(dto.FulfillmentStatus, "fulfilled", StringComparison.OrdinalIgnoreCase)
+                          || !string.IsNullOrWhiteSpace(trackingNumber);
+
         return new CanonicalOrderEvent(
             tenantId,
             Channel,
             externalOrderId,
             IdempotencyKey: $"{tenantId}:{Channel}:{externalOrderId}",
             lines,
-            rawPayload);
+            rawPayload,
+            ExternalOrderNumber: dto.Name?.Trim(),
+            PlacedAt: placedAt,
+            CustomerName: customerName,
+            CustomerEmail: customerEmail,
+            CustomerPhone: customerPhone,
+            ShippingAddress: shippingAddress,
+            TotalAmount: totalAmount,
+            Currency: currency,
+            FinancialStatus: dto.FinancialStatus?.Trim().ToLowerInvariant(),
+            PaymentMethod: paymentMethod,
+            IsCashOnDelivery: isCod,
+            CustomerNote: string.IsNullOrWhiteSpace(dto.Note) ? null : dto.Note.Trim(),
+            IsCancelled: isCancelled,
+            CancelReason: string.IsNullOrWhiteSpace(dto.CancelReason) ? null : dto.CancelReason.Trim(),
+            IsFulfilled: isFulfilled,
+            CarrierCode: string.IsNullOrWhiteSpace(carrierCode) ? null : carrierCode,
+            TrackingNumber: string.IsNullOrWhiteSpace(trackingNumber) ? null : trackingNumber);
+    }
+
+    private static string? FirstNonEmpty(params string?[] values) =>
+        values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+
+    private static bool IsCashOnDeliveryGateway(string? paymentMethod, string? financialStatus)
+    {
+        if (!string.IsNullOrWhiteSpace(paymentMethod))
+        {
+            if (paymentMethod.Contains("ramburs", StringComparison.OrdinalIgnoreCase) ||
+                paymentMethod.Contains("cash on delivery", StringComparison.OrdinalIgnoreCase) ||
+                paymentMethod.Contains("cod", StringComparison.OrdinalIgnoreCase) ||
+                paymentMethod.Contains("livrare", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return string.Equals(financialStatus, "pending", StringComparison.OrdinalIgnoreCase) &&
+               string.IsNullOrWhiteSpace(paymentMethod);
     }
 }
 

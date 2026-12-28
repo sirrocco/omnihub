@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Dapper;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Inventory.Contracts;
@@ -54,16 +55,32 @@ internal sealed class OrderIntakeService(
         // Idempotent intake keyed on (tenant_id, channel_id, external_order_id) — never create duplicates.
         await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
 
+        var orderCurrency = !string.IsNullOrWhiteSpace(command.Currency) && command.Currency.Trim().Length == 3
+            ? command.Currency.Trim().ToUpperInvariant()
+            : command.Lines[0].Currency.Trim().ToUpperInvariant();
+        var totalAmount = command.TotalAmount > 0m
+            ? command.TotalAmount
+            : command.Lines.Sum(l => l.UnitPrice * l.Quantity);
+        var shippingAddressJson = command.ShippingAddress is not null
+            ? JsonSerializer.Serialize(command.ShippingAddress)
+            : null;
+
         var insertedId = await tx.Connection.QuerySingleOrDefaultAsync<Guid?>(
             new CommandDefinition(
                 """
                 INSERT INTO orders (
                     order_id, tenant_id, channel_id, external_order_id, warehouse_id,
-                    status, created_at, updated_at
+                    status, external_order_number, placed_at, customer_name, customer_email,
+                    customer_phone, shipping_address_json, total_amount, currency,
+                    financial_status, payment_method, is_cash_on_delivery, customer_note,
+                    created_at, updated_at
                 )
                 VALUES (
                     @OrderId, @TenantId, @ChannelId, @ExternalOrderId, @WarehouseId,
-                    'NEW'::order_status, @Now, @Now
+                    'NEW'::order_status, @ExternalOrderNumber, @PlacedAt, @CustomerName, @CustomerEmail,
+                    @CustomerPhone, @ShippingAddressJson::jsonb, @TotalAmount, @Currency,
+                    @FinancialStatus, @PaymentMethod, @IsCashOnDelivery, @CustomerNote,
+                    @Now, @Now
                 )
                 ON CONFLICT (tenant_id, channel_id, external_order_id) DO NOTHING
                 RETURNING order_id;
@@ -75,6 +92,18 @@ internal sealed class OrderIntakeService(
                     ChannelId = command.ChannelId.Trim(),
                     ExternalOrderId = command.ExternalOrderId.Trim(),
                     command.WarehouseId,
+                    ExternalOrderNumber = string.IsNullOrWhiteSpace(command.ExternalOrderNumber) ? null : command.ExternalOrderNumber.Trim(),
+                    command.PlacedAt,
+                    CustomerName = string.IsNullOrWhiteSpace(command.CustomerName) ? null : command.CustomerName.Trim(),
+                    CustomerEmail = string.IsNullOrWhiteSpace(command.CustomerEmail) ? null : command.CustomerEmail.Trim(),
+                    CustomerPhone = string.IsNullOrWhiteSpace(command.CustomerPhone) ? null : command.CustomerPhone.Trim(),
+                    ShippingAddressJson = shippingAddressJson,
+                    TotalAmount = totalAmount,
+                    Currency = orderCurrency,
+                    FinancialStatus = string.IsNullOrWhiteSpace(command.FinancialStatus) ? null : command.FinancialStatus.Trim(),
+                    PaymentMethod = string.IsNullOrWhiteSpace(command.PaymentMethod) ? null : command.PaymentMethod.Trim(),
+                    command.IsCashOnDelivery,
+                    CustomerNote = string.IsNullOrWhiteSpace(command.CustomerNote) ? null : command.CustomerNote.Trim(),
                     Now = now,
                 },
                 tx.Transaction,
@@ -140,6 +169,119 @@ internal sealed class OrderIntakeService(
             ct).ConfigureAwait(false);
 
         return new IngestOrderResult(orderId, status, AlreadyIngested: false, reason);
+    }
+
+    public async Task<SyncExternalOrderLifecycleResult> SyncExternalLifecycleAsync(
+        SyncExternalOrderLifecycleCommand command,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (command.TenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(command));
+        }
+
+        var channelId = command.ChannelId.Trim();
+        var externalOrderId = command.ExternalOrderId.Trim();
+        var now = timeProvider.GetUtcNow();
+        var shippingAddressJson = command.ShippingAddress is not null
+            ? JsonSerializer.Serialize(command.ShippingAddress)
+            : null;
+        var currency = !string.IsNullOrWhiteSpace(command.Currency) && command.Currency.Trim().Length == 3
+            ? command.Currency.Trim().ToUpperInvariant()
+            : null;
+
+        ExistingOrderRow? existing;
+        await using (var conn = await dbRouter.OpenConnectionAsync(command.TenantId, ct).ConfigureAwait(false))
+        {
+            existing = await conn.QuerySingleOrDefaultAsync<ExistingOrderRow>(
+                new CommandDefinition(
+                    """
+                    UPDATE orders
+                    SET external_order_number = COALESCE(@ExternalOrderNumber, external_order_number),
+                        placed_at = COALESCE(@PlacedAt, placed_at),
+                        customer_name = COALESCE(@CustomerName, customer_name),
+                        customer_email = COALESCE(@CustomerEmail, customer_email),
+                        customer_phone = COALESCE(@CustomerPhone, customer_phone),
+                        shipping_address_json = COALESCE(@ShippingAddressJson::jsonb, shipping_address_json),
+                        total_amount = COALESCE(@TotalAmount, total_amount),
+                        currency = COALESCE(@Currency, currency),
+                        financial_status = COALESCE(@FinancialStatus, financial_status),
+                        payment_method = COALESCE(@PaymentMethod, payment_method),
+                        is_cash_on_delivery = COALESCE(@IsCashOnDelivery, is_cash_on_delivery),
+                        customer_note = COALESCE(@CustomerNote, customer_note),
+                        updated_at = @Now
+                    WHERE tenant_id = @TenantId
+                      AND channel_id = @ChannelId
+                      AND external_order_id = @ExternalOrderId
+                    RETURNING order_id AS OrderId, status::text AS Status, status_reason AS StatusReason;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        ChannelId = channelId,
+                        ExternalOrderId = externalOrderId,
+                        ExternalOrderNumber = string.IsNullOrWhiteSpace(command.ExternalOrderNumber) ? null : command.ExternalOrderNumber.Trim(),
+                        command.PlacedAt,
+                        CustomerName = string.IsNullOrWhiteSpace(command.CustomerName) ? null : command.CustomerName.Trim(),
+                        CustomerEmail = string.IsNullOrWhiteSpace(command.CustomerEmail) ? null : command.CustomerEmail.Trim(),
+                        CustomerPhone = string.IsNullOrWhiteSpace(command.CustomerPhone) ? null : command.CustomerPhone.Trim(),
+                        ShippingAddressJson = shippingAddressJson,
+                        command.TotalAmount,
+                        Currency = currency,
+                        FinancialStatus = string.IsNullOrWhiteSpace(command.FinancialStatus) ? null : command.FinancialStatus.Trim(),
+                        PaymentMethod = string.IsNullOrWhiteSpace(command.PaymentMethod) ? null : command.PaymentMethod.Trim(),
+                        command.IsCashOnDelivery,
+                        CustomerNote = string.IsNullOrWhiteSpace(command.CustomerNote) ? null : command.CustomerNote.Trim(),
+                        Now = now,
+                    },
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
+
+        if (existing is null)
+        {
+            return new SyncExternalOrderLifecycleResult(null, null, Found: false);
+        }
+
+        if (command.IsCancelled && existing.Status != "CANCELLED")
+        {
+            await CancelAsync(
+                command.TenantId,
+                existing.OrderId,
+                $"ext-cancel:{channelId}:{externalOrderId}",
+                ct).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(command.CancelReason))
+            {
+                await UpdateOrderStatusAsync(
+                    command.TenantId,
+                    existing.OrderId,
+                    "CANCELLED",
+                    $"Cancelled in {channelId}: {command.CancelReason.Trim()}",
+                    ct).ConfigureAwait(false);
+            }
+
+            return new SyncExternalOrderLifecycleResult(
+                existing.OrderId,
+                "CANCELLED",
+                Found: true,
+                StockReleased: existing.Status == "RESERVED");
+        }
+
+        if (command.IsFulfilled && existing.Status is not "CANCELLED" and not "SHIPPED")
+        {
+            var carrier = string.IsNullOrWhiteSpace(command.CarrierCode) ? channelId : command.CarrierCode.Trim();
+            var tracking = string.IsNullOrWhiteSpace(command.TrackingNumber) ? "FULFILLED-EXTERNALLY" : command.TrackingNumber.Trim();
+            await AttachShipmentAsync(command.TenantId, existing.OrderId, carrier, tracking, ct).ConfigureAwait(false);
+
+            return new SyncExternalOrderLifecycleResult(
+                existing.OrderId,
+                "SHIPPED",
+                Found: true,
+                MarkedShipped: true);
+        }
+
+        return new SyncExternalOrderLifecycleResult(existing.OrderId, existing.Status, Found: true);
     }
 
     public async Task<RetryAllocationResult?> RetryAllocationAsync(
@@ -372,7 +514,12 @@ internal sealed class OrderIntakeService(
                 """
                 SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
                        warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
-                       carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt
+                       carrier_code AS CarrierCode, tracking_number AS TrackingNumber, created_at AS CreatedAt,
+                       external_order_number AS ExternalOrderNumber, placed_at AS PlacedAt,
+                       customer_name AS CustomerName, customer_email AS CustomerEmail, customer_phone AS CustomerPhone,
+                       shipping_address_json::text AS ShippingAddressJson, total_amount AS TotalAmount,
+                       currency AS Currency, financial_status AS FinancialStatus, payment_method AS PaymentMethod,
+                       is_cash_on_delivery AS IsCashOnDelivery, customer_note AS CustomerNote
                 FROM orders
                 WHERE tenant_id = @TenantId AND order_id = @OrderId;
                 """,
@@ -407,6 +554,10 @@ internal sealed class OrderIntakeService(
             })
             .ToArray();
 
+        var shippingAddress = string.IsNullOrWhiteSpace(order.ShippingAddressJson)
+            ? null
+            : JsonSerializer.Deserialize<OrderShippingAddressDto>(order.ShippingAddressJson);
+
         return new OrderDetailDto(
             order.OrderId,
             order.ChannelId,
@@ -417,7 +568,19 @@ internal sealed class OrderIntakeService(
             order.CarrierCode,
             order.TrackingNumber,
             new DateTimeOffset(DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc)),
-            lines);
+            lines,
+            order.ExternalOrderNumber,
+            order.PlacedAt is { } p ? new DateTimeOffset(DateTime.SpecifyKind(p, DateTimeKind.Utc)) : null,
+            order.CustomerName,
+            order.CustomerEmail,
+            order.CustomerPhone,
+            shippingAddress,
+            order.TotalAmount,
+            order.Currency.Trim(),
+            order.FinancialStatus,
+            order.PaymentMethod,
+            order.IsCashOnDelivery,
+            order.CustomerNote);
     }
 
     public async Task<IReadOnlyList<OrderSummaryDto>> ListOrdersAsync(
@@ -441,11 +604,15 @@ internal sealed class OrderIntakeService(
                 """
                 SELECT order_id AS OrderId, channel_id AS ChannelId, external_order_id AS ExternalOrderId,
                        warehouse_id AS WarehouseId, status::text AS Status, status_reason AS StatusReason,
-                       tracking_number AS TrackingNumber, created_at AS CreatedAt
+                       tracking_number AS TrackingNumber, created_at AS CreatedAt,
+                       external_order_number AS ExternalOrderNumber, placed_at AS PlacedAt,
+                       customer_name AS CustomerName, total_amount AS TotalAmount,
+                       currency AS Currency, financial_status AS FinancialStatus,
+                       is_cash_on_delivery AS IsCashOnDelivery
                 FROM orders
                 WHERE tenant_id = @TenantId
                   AND (@StatusFilter IS NULL OR status::text = @StatusFilter)
-                ORDER BY created_at DESC
+                ORDER BY COALESCE(placed_at, created_at) DESC
                 LIMIT 200;
                 """,
                 new
@@ -463,7 +630,14 @@ internal sealed class OrderIntakeService(
             r.Status,
             r.StatusReason,
             r.TrackingNumber,
-            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)))).ToArray();
+            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)),
+            r.ExternalOrderNumber,
+            r.PlacedAt is { } p ? new DateTimeOffset(DateTime.SpecifyKind(p, DateTimeKind.Utc)) : null,
+            r.CustomerName,
+            r.TotalAmount,
+            r.Currency.Trim(),
+            r.FinancialStatus,
+            r.IsCashOnDelivery)).ToArray();
     }
 
     public async Task<BatchPickListDto> GenerateBatchPickListAsync(
@@ -648,24 +822,47 @@ internal sealed class OrderIntakeService(
 
     private sealed record ResolvedLineRow(Guid SkuId, long Quantity, long PickedQty);
 
-    private sealed record OrderHeaderRow(
-        Guid OrderId,
-        string ChannelId,
-        string ExternalOrderId,
-        Guid WarehouseId,
-        string Status,
-        string? StatusReason,
-        string? CarrierCode,
-        string? TrackingNumber,
-        DateTime CreatedAt);
+    private sealed class OrderHeaderRow
+    {
+        public Guid OrderId { get; set; }
+        public string ChannelId { get; set; } = string.Empty;
+        public string ExternalOrderId { get; set; } = string.Empty;
+        public Guid WarehouseId { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public string? StatusReason { get; set; }
+        public string? CarrierCode { get; set; }
+        public string? TrackingNumber { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string? ExternalOrderNumber { get; set; }
+        public DateTime? PlacedAt { get; set; }
+        public string? CustomerName { get; set; }
+        public string? CustomerEmail { get; set; }
+        public string? CustomerPhone { get; set; }
+        public string? ShippingAddressJson { get; set; }
+        public decimal TotalAmount { get; set; }
+        public string Currency { get; set; } = "USD";
+        public string? FinancialStatus { get; set; }
+        public string? PaymentMethod { get; set; }
+        public bool IsCashOnDelivery { get; set; }
+        public string? CustomerNote { get; set; }
+    }
 
-    private sealed record OrderSummaryRow(
-        Guid OrderId,
-        string ChannelId,
-        string ExternalOrderId,
-        Guid WarehouseId,
-        string Status,
-        string? StatusReason,
-        string? TrackingNumber,
-        DateTime CreatedAt);
+    private sealed class OrderSummaryRow
+    {
+        public Guid OrderId { get; set; }
+        public string ChannelId { get; set; } = string.Empty;
+        public string ExternalOrderId { get; set; } = string.Empty;
+        public Guid WarehouseId { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public string? StatusReason { get; set; }
+        public string? TrackingNumber { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string? ExternalOrderNumber { get; set; }
+        public DateTime? PlacedAt { get; set; }
+        public string? CustomerName { get; set; }
+        public decimal TotalAmount { get; set; }
+        public string Currency { get; set; } = "USD";
+        public string? FinancialStatus { get; set; }
+        public bool IsCashOnDelivery { get; set; }
+    }
 }
