@@ -167,7 +167,7 @@ public sealed class ShopifyConnectorTests
     }
 
     [Fact]
-    public async Task ListingCatalogProvider_Fetches_Shopify_Products_And_Extracts_InventoryItemId_And_Metadata()
+    public async Task ListingCatalogProvider_Fetches_Shopify_Variants_Via_GraphQl_And_Prefers_OnHand_Over_Available()
     {
         var tenantId = TenantId.New();
         var shop = new ChannelAccountConfig(
@@ -176,38 +176,62 @@ public sealed class ShopifyConnectorTests
             "shpat_catalog", "shpss_catalog",
             new Dictionary<string, string> { ["currency"] = "EUR" });
 
-        const string productsJson =
+        // Variant 1 has available=0 (last unit already ordered!) but true physical on_hand=1.
+        const string graphqlJson =
             """
             {
-              "products": [
-                {
-                  "id": 81001,
-                  "title": "Ceramic Mug",
-                  "variants": [
-                    { "id": 91001, "title": "Red", "sku": "MUG-RED-01", "price": "19.99", "inventory_item_id": 4900111, "inventory_quantity": 12 },
-                    { "id": 91002, "title": "Default Title", "sku": "", "price": "24.50", "inventory_item_id": 4900222, "inventory_quantity": 5 }
-                  ]
+              "data": {
+                "productVariants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/91001",
+                      "sku": "MUG-RED-01",
+                      "displayName": "Ceramic Mug - Red",
+                      "price": "19.99",
+                      "inventoryQuantity": 0,
+                      "inventoryItem": {
+                        "id": "gid://shopify/InventoryItem/4900111",
+                        "inventoryLevels": {
+                          "nodes": [
+                            { "quantities": [ { "name": "on_hand", "quantity": 1 } ] }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "id": "gid://shopify/ProductVariant/91002",
+                      "sku": "",
+                      "displayName": "Ceramic Mug - Default Title",
+                      "price": "24.50",
+                      "inventoryQuantity": 5,
+                      "inventoryItem": {
+                        "id": "gid://shopify/InventoryItem/4900222",
+                        "inventoryLevels": { "nodes": [] }
+                      }
+                    }
+                  ],
+                  "pageInfo": { "hasNextPage": false, "endCursor": null }
                 }
-              ]
+              }
             }
             """;
 
-        string? capturedPath = null;
+        string? capturedBody = null;
         await using var provider = BuildProvider(
             [shop],
             req =>
             {
-                capturedPath = req.RequestUri!.PathAndQuery;
+                capturedBody = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent(productsJson, Encoding.UTF8, "application/json"),
+                    Content = new StringContent(graphqlJson, Encoding.UTF8, "application/json"),
                 };
             });
 
         var catalogProvider = provider.GetRequiredService<IListingCatalogProvider>();
-        var page = await catalogProvider.FetchListingsPageAsync(tenantId, "shop-main", new SyncCursor("80000"));
+        var page = await catalogProvider.FetchListingsPageAsync(tenantId, "shop-main", new SyncCursor("cursor-abc"));
 
-        Assert.Contains("since_id=80000", capturedPath, StringComparison.Ordinal);
+        Assert.Contains("cursor-abc", capturedBody, StringComparison.Ordinal);
         Assert.Null(page.NextCursor);
         Assert.Equal(2, page.Listings.Count);
 
@@ -217,12 +241,13 @@ public sealed class ShopifyConnectorTests
         Assert.Equal("Ceramic Mug - Red", red.Title);
         Assert.Equal(19.99m, red.Price);
         Assert.Equal("EUR", red.Currency);
-        Assert.Equal(12, red.ChannelStock);
+        Assert.Equal(1, red.ChannelStock); // on_hand (1) beats available (0)!
         Assert.Equal("91001", red.Metadata!["variantId"]);
 
         var fallback = page.Listings[1];
         Assert.Equal("SHOPIFY-VAR-91002", fallback.ExternalSku);
         Assert.Equal("Ceramic Mug", fallback.Title);
+        Assert.Equal(5, fallback.ChannelStock);
     }
 
     [Fact]
@@ -260,7 +285,7 @@ public sealed class ShopifyConnectorTests
                 seenAccessTokens.Add(req.Headers.GetValues("X-Shopify-Access-Token").Single());
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"products":[]}""", Encoding.UTF8, "application/json"),
+                    Content = new StringContent("""{"data":{"productVariants":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}""", Encoding.UTF8, "application/json"),
                 };
             });
 

@@ -88,6 +88,50 @@ internal sealed record ShopifyProductDto(
 internal sealed record ShopifyProductsListResponse(
     [property: JsonPropertyName("products")] IReadOnlyList<ShopifyProductDto> Products);
 
+internal sealed record ShopifyGraphQlRequest(
+    [property: JsonPropertyName("query")] string Query,
+    [property: JsonPropertyName("variables")] Dictionary<string, object?> Variables);
+
+internal sealed record ShopifyGraphQlError(
+    [property: JsonPropertyName("message")] string Message);
+
+internal sealed record ShopifyInventoryQuantityDto(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("quantity")] long Quantity);
+
+internal sealed record ShopifyInventoryLevelNodeDto(
+    [property: JsonPropertyName("quantities")] IReadOnlyList<ShopifyInventoryQuantityDto>? Quantities);
+
+internal sealed record ShopifyInventoryLevelConnectionDto(
+    [property: JsonPropertyName("nodes")] IReadOnlyList<ShopifyInventoryLevelNodeDto>? Nodes);
+
+internal sealed record ShopifyGraphQlInventoryItemDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("inventoryLevels")] ShopifyInventoryLevelConnectionDto? InventoryLevels);
+
+internal sealed record ShopifyGraphQlVariantNodeDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("sku")] string? Sku,
+    [property: JsonPropertyName("displayName")] string DisplayName,
+    [property: JsonPropertyName("price")] string Price,
+    [property: JsonPropertyName("inventoryQuantity")] long? InventoryQuantity,
+    [property: JsonPropertyName("inventoryItem")] ShopifyGraphQlInventoryItemDto? InventoryItem);
+
+internal sealed record ShopifyGraphQlPageInfoDto(
+    [property: JsonPropertyName("hasNextPage")] bool HasNextPage,
+    [property: JsonPropertyName("endCursor")] string? EndCursor);
+
+internal sealed record ShopifyGraphQlVariantConnectionDto(
+    [property: JsonPropertyName("nodes")] IReadOnlyList<ShopifyGraphQlVariantNodeDto> Nodes,
+    [property: JsonPropertyName("pageInfo")] ShopifyGraphQlPageInfoDto PageInfo);
+
+internal sealed record ShopifyGraphQlVariantsDataDto(
+    [property: JsonPropertyName("productVariants")] ShopifyGraphQlVariantConnectionDto? ProductVariants);
+
+internal sealed record ShopifyGraphQlVariantsResponse(
+    [property: JsonPropertyName("data")] ShopifyGraphQlVariantsDataDto? Data,
+    [property: JsonPropertyName("errors")] IReadOnlyList<ShopifyGraphQlError>? Errors);
+
 internal sealed record ShopifyInventorySetRequest(
     [property: JsonPropertyName("location_id")] long LocationId,
     [property: JsonPropertyName("inventory_item_id")] long InventoryItemId,
@@ -124,6 +168,11 @@ internal sealed record ShopifyOAuthTokenResponse(
 [JsonSerializable(typeof(ShopifyVariantPriceUpdateRequest))]
 [JsonSerializable(typeof(ShopifyCreateFulfillmentRequest))]
 [JsonSerializable(typeof(ShopifyOAuthTokenResponse))]
+[JsonSerializable(typeof(ShopifyGraphQlRequest))]
+[JsonSerializable(typeof(ShopifyGraphQlVariantsResponse))]
+[JsonSerializable(typeof(Dictionary<string, object?>))]
+[JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(string))]
 internal sealed partial class ShopifyJsonContext : JsonSerializerContext;
 
 /// <summary>
