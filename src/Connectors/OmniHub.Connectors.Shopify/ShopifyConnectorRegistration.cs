@@ -16,6 +16,7 @@ public static class ShopifyConnectorRegistration
     {
         services.Configure<ShopifyOptions>(configuration.GetSection(ShopifyOptions.SectionName));
         services.AddSingleton<ShopifyRateLimiter>();
+        services.AddSingleton<ShopifyTokenCache>();
 
         var clientBuilder = services.AddHttpClient(ReadClientName);
 
@@ -53,12 +54,18 @@ internal sealed class ShopifyChannelDescriptor : IChannelDescriptor
     [
         new("baseUrl", "Store URL", ChannelFieldKind.Url, Required: true,
             Placeholder: "https://your-store.myshopify.com",
-            HelpText: "Your Shopify store base URL."),
-        new("accessToken", "Admin API Access Token", ChannelFieldKind.Secret, Required: true,
-            Placeholder: "shpat_...",
-            HelpText: "Read-only scopes (read_orders, read_products) are enough for Shadow Mode."),
-        new("webhookSecret", "Webhook Signing Secret", ChannelFieldKind.Secret, Required: false,
+            HelpText: "Your permanent .myshopify.com URL (from Settings -> Domains)."),
+        new("clientId", "Client ID (Dev Dashboard App)", ChannelFieldKind.Text, Required: false,
+            Placeholder: "32-character Client ID",
+            HelpText: "Used with Client Secret to automatically fetch and refresh 24h access tokens."),
+        new("clientSecret", "Client Secret (Dev Dashboard App)", ChannelFieldKind.Secret, Required: false,
             Placeholder: "shpss_...",
+            HelpText: "Exchanged via client_credentials grant; encrypted at rest."),
+        new("accessToken", "Static Admin API Token (Legacy)", ChannelFieldKind.Secret, Required: false,
+            Placeholder: "shpat_...",
+            HelpText: "Optional: only needed if using a legacy static token instead of Client ID + Secret."),
+        new("webhookSecret", "Webhook Signing Secret", ChannelFieldKind.Secret, Required: false,
+            Placeholder: "Signing key from Settings -> Notifications -> Webhooks",
             HelpText: "Used to verify X-Shopify-Hmac-Sha256 on inbound webhooks."),
         new("locationId", "Inventory Location ID", ChannelFieldKind.Number, Required: false,
             Placeholder: "e.g. 68492019283",

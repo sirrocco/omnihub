@@ -53,6 +53,7 @@ internal sealed class ShopifyChannelAdapter(
     IHttpClientFactory httpClientFactory,
     IChannelAccountConfigResolver configResolver,
     ShopifyRateLimiter rateLimiter,
+    ShopifyTokenCache tokenCache,
     IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
 {
     public string ChannelId => ShopifyMapper.Channel;
@@ -65,13 +66,17 @@ internal sealed class ShopifyChannelAdapter(
         CancellationToken ct = default)
     {
         var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(account.WebhookSecret))
+        var signingSecret = !string.IsNullOrWhiteSpace(account.WebhookSecret)
+            ? account.WebhookSecret
+            : account.Secrets?.GetValueOrDefault("clientSecret");
+
+        if (string.IsNullOrWhiteSpace(signingSecret))
         {
             throw new UnauthorizedAccessException("Shopify webhook secret is not configured for this store account.");
         }
 
         // Shopify signs webhook bodies using Base64-encoded HMAC-SHA256 in X-Shopify-Hmac-Sha256.
-        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(account.WebhookSecret), rawBody.Span);
+        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), rawBody.Span);
         byte[] providedHash;
         try
         {
@@ -113,8 +118,9 @@ internal sealed class ShopifyChannelAdapter(
             baseUri,
             $"/admin/api/{options.Value.ApiVersion}/orders.json?status=any&limit=50&order=updated_at+asc&updated_at_min={Uri.EscapeDataString(cursor.Value)}");
 
+        var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
-        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, account.AccessToken);
+        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, accessToken);
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
@@ -153,8 +159,9 @@ internal sealed class ShopifyChannelAdapter(
         }
 
         var requestUri = new Uri(baseUri, path);
+        var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
-        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, account.AccessToken);
+        using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, accessToken);
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
@@ -310,8 +317,9 @@ internal sealed class ShopifyChannelAdapter(
             return new ListingSyncOutcome.RetryableFailure(retryAfter, "Local per-tenant Shopify rate limit reached.");
         }
 
+        var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
-        using var request = CreateAuthenticatedRequest(method, new Uri(baseUri, relativePath), account.AccessToken);
+        using var request = CreateAuthenticatedRequest(method, new Uri(baseUri, relativePath), accessToken);
         request.Content = JsonContent.Create(body, jsonTypeInfo);
 
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);

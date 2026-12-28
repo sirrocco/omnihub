@@ -225,6 +225,53 @@ public sealed class ShopifyConnectorTests
         Assert.Equal("Ceramic Mug", fallback.Title);
     }
 
+    [Fact]
+    public async Task ClientCredentials_Exchanges_ClientId_And_Secret_Once_And_Caches_AccessToken()
+    {
+        var tenantId = TenantId.New();
+        var shop = new ChannelAccountConfig(
+            tenantId, "shopify", "dev-dashboard-shop",
+            new Uri("https://zola-test.myshopify.com"),
+            AccessToken: string.Empty,
+            WebhookSecret: string.Empty,
+            Settings: new Dictionary<string, string> { ["clientId"] = "cid_12345" },
+            Secrets: new Dictionary<string, string> { ["clientSecret"] = "shpss_secret_999" });
+
+        var tokenRequests = 0;
+        var seenAccessTokens = new List<string>();
+
+        await using var provider = BuildProvider(
+            [shop],
+            req =>
+            {
+                if (req.RequestUri!.AbsolutePath == "/admin/oauth/access_token")
+                {
+                    tokenRequests++;
+                    var form = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                    Assert.Contains("grant_type=client_credentials", form, StringComparison.Ordinal);
+                    Assert.Contains("client_id=cid_12345", form, StringComparison.Ordinal);
+                    Assert.Contains("client_secret=shpss_secret_999", form, StringComparison.Ordinal);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"access_token":"shpat_minted_24h","expires_in":86399}""", Encoding.UTF8, "application/json"),
+                    };
+                }
+
+                seenAccessTokens.Add(req.Headers.GetValues("X-Shopify-Access-Token").Single());
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"products":[]}""", Encoding.UTF8, "application/json"),
+                };
+            });
+
+        var catalog = provider.GetRequiredService<IListingCatalogProvider>();
+        await catalog.FetchListingsPageAsync(tenantId, "dev-dashboard-shop");
+        await catalog.FetchListingsPageAsync(tenantId, "dev-dashboard-shop");
+
+        Assert.Equal(1, tokenRequests);
+        Assert.Equal(["shpat_minted_24h", "shpat_minted_24h"], seenAccessTokens);
+    }
+
     private static ServiceProvider BuildProvider(
         IReadOnlyList<ChannelAccountConfig> accounts,
         Func<HttpRequestMessage, HttpResponseMessage> responder,

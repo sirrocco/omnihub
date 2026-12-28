@@ -76,6 +76,11 @@ internal sealed record ShopifyFulfillmentBody(
 internal sealed record ShopifyCreateFulfillmentRequest(
     [property: JsonPropertyName("fulfillment")] ShopifyFulfillmentBody Fulfillment);
 
+internal sealed record ShopifyOAuthTokenResponse(
+    [property: JsonPropertyName("access_token")] string AccessToken,
+    [property: JsonPropertyName("expires_in")] int? ExpiresIn,
+    [property: JsonPropertyName("scope")] string? Scope);
+
 [JsonSourceGenerationOptions(NumberHandling = JsonNumberHandling.AllowReadingFromString)]
 [JsonSerializable(typeof(ShopifyOrderDto))]
 [JsonSerializable(typeof(ShopifyOrdersListResponse))]
@@ -83,6 +88,7 @@ internal sealed record ShopifyCreateFulfillmentRequest(
 [JsonSerializable(typeof(ShopifyInventorySetRequest))]
 [JsonSerializable(typeof(ShopifyVariantPriceUpdateRequest))]
 [JsonSerializable(typeof(ShopifyCreateFulfillmentRequest))]
+[JsonSerializable(typeof(ShopifyOAuthTokenResponse))]
 internal sealed partial class ShopifyJsonContext : JsonSerializerContext;
 
 /// <summary>
