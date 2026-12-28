@@ -73,14 +73,22 @@ export interface UnmatchedChannelListingDto {
   currency: string;
 }
 
-export interface SyncListingsResponse {
+export interface ListingSyncJobSnapshot {
+  jobId: string;
   channelId: string;
+  accountId: string;
+  status: 'Running' | 'Completed' | 'Failed';
+  pagesProcessed: number;
   fetchedCount: number;
   linkedCount: number;
   createdSkusCount: number;
+  unmatchedCount: number;
   retriedOrdersCount: number;
   allocatedOrdersCount: number;
+  errorMessage?: string | null;
   unmatchedListings: UnmatchedChannelListingDto[];
+  startedAt: string;
+  completedAt?: string | null;
 }
 
 export interface SyncOrdersResponse {
@@ -195,8 +203,12 @@ export class OmniHubApiClient {
   syncChannelListings(
     channelId: string,
     body: { channelAccountId?: string; createMissingSkus?: boolean; retryUnmappedOrders?: boolean }
-  ): Observable<SyncListingsResponse> {
-    return this.http.post<SyncListingsResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
+  ): Observable<ListingSyncJobSnapshot> {
+    return this.http.post<ListingSyncJobSnapshot>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
+  }
+
+  getListingSyncJob(jobId: string): Observable<ListingSyncJobSnapshot> {
+    return this.http.get<ListingSyncJobSnapshot>(`/api/integrations/sync-jobs/${encodeURIComponent(jobId)}`);
   }
 
   syncChannelOrders(

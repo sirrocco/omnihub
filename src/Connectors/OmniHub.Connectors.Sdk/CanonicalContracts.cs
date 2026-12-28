@@ -29,6 +29,16 @@ public enum ConnectorErrorCode
 
 public sealed record SyncCursor(string Value);
 
+/// <summary>
+/// Exception carrying a pre-sanitized, operator-safe message (never containing secrets, SQL, or stack traces)
+/// that HTTP boundaries may safely surface to authenticated tenant operators.
+/// </summary>
+public sealed class ConnectorOperationException(string safeMessage, int? upstreamStatusCode = null, Exception? inner = null)
+    : Exception(safeMessage, inner)
+{
+    public int? UpstreamStatusCode { get; } = upstreamStatusCode;
+}
+
 public sealed record CanonicalOrderLine(string ExternalSku, long Quantity, decimal UnitPrice, string Currency);
 
 public sealed record CanonicalOrderEvent(

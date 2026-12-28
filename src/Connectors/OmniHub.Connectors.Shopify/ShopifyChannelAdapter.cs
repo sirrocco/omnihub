@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading.RateLimiting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OmniHub.Connectors.Sdk;
 using OmniHub.Platform.Abstractions;
@@ -49,11 +50,12 @@ internal static class ShopifyMapper
     }
 }
 
-internal sealed class ShopifyChannelAdapter(
+internal sealed partial class ShopifyChannelAdapter(
     IHttpClientFactory httpClientFactory,
     IChannelAccountConfigResolver configResolver,
     ShopifyRateLimiter rateLimiter,
     ShopifyTokenCache tokenCache,
+    ILogger<ShopifyChannelAdapter> logger,
     IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
 {
     public string ChannelId => ShopifyMapper.Channel;
@@ -122,7 +124,14 @@ internal sealed class ShopifyChannelAdapter(
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
         using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, accessToken);
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorSummary = await ShopifyTokenCache.ReadSafeShopifyErrorAsync(response, ct).ConfigureAwait(false);
+            LogOrdersPollFailed(logger, tenantId, channelAccountId, baseUri.Host, (int)response.StatusCode, errorSummary);
+            throw new ConnectorOperationException(
+                $"Shopify orders sync failed (HTTP {(int)response.StatusCode}): {errorSummary}",
+                (int)response.StatusCode);
+        }
 
         var parsed = await response.Content.ReadFromJsonAsync(ShopifyJsonContext.Default.ShopifyOrdersListResponse, ct)
             .ConfigureAwait(false);
@@ -142,14 +151,14 @@ internal sealed class ShopifyChannelAdapter(
         SyncCursor? cursor = null,
         CancellationToken ct = default)
     {
-        const int pageSize = 50;
+        const int pageSize = 250;
         var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
         var baseUri = OutboundUrlValidator.ValidateAndParse(account.BaseUrl.ToString(), options.Value.AllowLocalEndpoints);
 
         using var lease = await rateLimiter.AcquireAsync(tenantId, channelAccountId, ct).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
-            throw new InvalidOperationException("Per-tenant Shopify rate limit exceeded while syncing listings.");
+            throw new ConnectorOperationException("Per-tenant Shopify rate limit exceeded while syncing listings.", 429);
         }
 
         var path = $"/admin/api/{options.Value.ApiVersion}/products.json?limit={pageSize}&fields=id,title,variants";
@@ -163,7 +172,14 @@ internal sealed class ShopifyChannelAdapter(
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);
         using var request = CreateAuthenticatedRequest(HttpMethod.Get, requestUri, accessToken);
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorSummary = await ShopifyTokenCache.ReadSafeShopifyErrorAsync(response, ct).ConfigureAwait(false);
+            LogProductsSyncFailed(logger, tenantId, channelAccountId, baseUri.Host, (int)response.StatusCode, errorSummary);
+            throw new ConnectorOperationException(
+                $"Shopify catalog sync failed (HTTP {(int)response.StatusCode}): {errorSummary}",
+                (int)response.StatusCode);
+        }
 
         var parsed = await response.Content.ReadFromJsonAsync(ShopifyJsonContext.Default.ShopifyProductsListResponse, ct)
             .ConfigureAwait(false);
@@ -351,4 +367,26 @@ internal sealed class ShopifyChannelAdapter(
         request.Headers.Add("X-Shopify-Access-Token", accessToken);
         return request;
     }
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Shopify orders poll failed for TenantId={TenantId} AccountId={AccountId} Host={Host} Status={StatusCode} Error={ErrorSummary}")]
+    private static partial void LogOrdersPollFailed(
+        ILogger logger,
+        TenantId tenantId,
+        string accountId,
+        string host,
+        int statusCode,
+        string errorSummary);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Shopify products sync failed for TenantId={TenantId} AccountId={AccountId} Host={Host} Status={StatusCode} Error={ErrorSummary}")]
+    private static partial void LogProductsSyncFailed(
+        ILogger logger,
+        TenantId tenantId,
+        string accountId,
+        string host,
+        int statusCode,
+        string errorSummary);
 }

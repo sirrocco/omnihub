@@ -107,18 +107,47 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
 
     await page.route('**/api/integrations/shopify/sync-listings', (route) =>
       route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobId: '01950000-0000-7000-8000-000000000001',
+          channelId: 'shopify',
+          accountId: 'eu-flagship-store',
+          status: 'Running',
+          pagesProcessed: 0,
+          fetchedCount: 0,
+          linkedCount: 0,
+          createdSkusCount: 0,
+          unmatchedCount: 0,
+          retriedOrdersCount: 0,
+          allocatedOrdersCount: 0,
+          unmatchedListings: [],
+          startedAt: '2026-12-28T17:00:00Z',
+        }),
+      })
+    );
+
+    await page.route('**/api/integrations/sync-jobs/01950000-0000-7000-8000-000000000001', (route) =>
+      route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
+          jobId: '01950000-0000-7000-8000-000000000001',
           channelId: 'shopify',
+          accountId: 'eu-flagship-store',
+          status: 'Completed',
+          pagesProcessed: 1,
           fetchedCount: 1,
           linkedCount: 0,
           createdSkusCount: 0,
+          unmatchedCount: 1,
           retriedOrdersCount: 0,
           allocatedOrdersCount: 0,
           unmatchedListings: [
             { externalListingId: '49006', externalSku: 'COFFEE-6PK', title: 'Espresso 6-Pack', price: 64, currency: 'EUR' },
           ],
+          startedAt: '2026-12-28T17:00:00Z',
+          completedAt: '2026-12-28T17:00:01Z',
         }),
       })
     );

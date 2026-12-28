@@ -1,12 +1,12 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
   ChannelAccountSummaryDto,
   ChannelDescriptorDto,
+  ListingSyncJobSnapshot,
   OmniHubApiClient,
   SkuDto,
-  SyncListingsResponse,
   UnmatchedChannelListingDto,
 } from '../../core/omnihub-api.client';
 
@@ -32,6 +32,32 @@ import {
       @if (feedbackMessage()) {
         <div class="alert" [class.warning]="feedbackError()" [class.success]="!feedbackError()">
           {{ feedbackMessage() }}
+        </div>
+      }
+
+      @if (activeSyncJob(); as job) {
+        <div class="card stack">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem;">
+            <strong>
+              Catalog Sync: {{ job.channelId }} / {{ job.accountId }}
+              <span class="badge" style="margin-left: 0.5rem;">{{ job.status }}</span>
+            </strong>
+            <span class="muted">
+              Page {{ job.pagesProcessed }} &middot; {{ job.fetchedCount }} fetched &middot; {{ job.linkedCount }} linked
+              @if (job.createdSkusCount > 0) { &middot; {{ job.createdSkusCount }} new SKUs }
+              @if (job.unmatchedCount > 0) { &middot; {{ job.unmatchedCount }} unmatched }
+            </span>
+          </div>
+          <div class="progress-track" role="progressbar" [attr.aria-busy]="job.status === 'Running'">
+            <div
+              class="progress-bar"
+              [class.running]="job.status === 'Running'"
+              [class.completed]="job.status === 'Completed'"
+              [class.failed]="job.status === 'Failed'"></div>
+          </div>
+          @if (job.errorMessage) {
+            <p class="muted" style="color: #b91c1c; margin: 0;">{{ job.errorMessage }}</p>
+          }
         </div>
       }
 
@@ -204,10 +230,10 @@ import {
         </div>
       }
 
-      @if (lastSync(); as sync) {
-        @if (sync.unmatchedListings.length > 0) {
+      @if (activeSyncJob(); as sync) {
+        @if (sync.status === 'Completed' && sync.unmatchedListings.length > 0) {
           <div class="card" style="margin-top: 1.5rem;">
-            <h2>Unmatched {{ sync.channelId }} Listings ({{ sync.unmatchedListings.length }})</h2>
+            <h2>Unmatched {{ sync.channelId }} Listings ({{ sync.unmatchedCount }})</h2>
             <p class="subtitle">Map these channel listings to an internal warehouse SKU without typing external IDs by hand.</p>
             <table>
               <thead>
@@ -267,8 +293,9 @@ import {
     </section>
   `,
 })
-export class IntegrationsPageComponent implements OnInit {
+export class IntegrationsPageComponent implements OnInit, OnDestroy {
   private readonly api = inject(OmniHubApiClient);
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   readonly descriptors = signal<ChannelDescriptorDto[]>([]);
   readonly accounts = signal<ChannelAccountSummaryDto[]>([]);
@@ -284,13 +311,24 @@ export class IntegrationsPageComponent implements OnInit {
   readonly syncingOrdersKey = signal<string | null>(null);
   readonly feedbackMessage = signal<string>('');
   readonly feedbackError = signal<boolean>(false);
-  readonly lastSync = signal<SyncListingsResponse | null>(null);
+  readonly activeSyncJob = signal<ListingSyncJobSnapshot | null>(null);
   readonly selectedSkuByListing = signal<Record<string, string>>({});
   readonly packByListing = signal<Record<string, number>>({});
 
   formAccountId = 'default';
   formDisplayName = '';
   createMissingSkus = false;
+
+  ngOnDestroy(): void {
+    this.stopPolling();
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
 
   ngOnInit(): void {
     this.api.listChannelDescriptors().subscribe({
@@ -434,6 +472,7 @@ export class IntegrationsPageComponent implements OnInit {
 
   syncListings(channelId: string, accountId: string): void {
     const key = `${channelId}:${accountId}`;
+    this.stopPolling();
     this.syncingKey.set(key);
     this.feedbackMessage.set('');
     this.feedbackError.set(false);
@@ -445,30 +484,62 @@ export class IntegrationsPageComponent implements OnInit {
         retryUnmappedOrders: true,
       })
       .subscribe({
-        next: (res) => {
-          this.syncingKey.set(null);
-          this.lastSync.set(res);
-          this.feedbackMessage.set(
-            `Synced ${res.channelId}/${accountId}: ${res.fetchedCount} fetched, ${res.linkedCount} linked` +
-              (res.createdSkusCount > 0 ? `, ${res.createdSkusCount} new SKUs created` : '') +
-              (res.unmatchedListings.length > 0 ? `, ${res.unmatchedListings.length} unmatched` : '') +
-              (res.retriedOrdersCount > 0
-                ? `, ${res.allocatedOrdersCount}/${res.retriedOrdersCount} unmapped orders allocated`
-                : '') +
-              '.'
-          );
-          if (res.createdSkusCount > 0) {
-            this.api.listSkus().subscribe((items) => this.skus.set(items));
+        next: (job) => {
+          this.activeSyncJob.set(job);
+          if (job.status === 'Running') {
+            this.pollTimer = setInterval(() => this.pollSyncJob(job.jobId), 600);
+          } else {
+            this.finishSyncJob(job);
           }
         },
         error: (err) => {
           this.syncingKey.set(null);
           this.feedbackError.set(true);
           this.feedbackMessage.set(
-            err?.error?.title || err?.error?.error || `Failed to sync listings from ${channelId}/${accountId}.`
+            err?.error?.title || err?.error?.error || `Failed to start listing sync for ${channelId}/${accountId}.`
           );
         },
       });
+  }
+
+  private pollSyncJob(jobId: string): void {
+    this.api.getListingSyncJob(jobId).subscribe({
+      next: (job) => {
+        this.activeSyncJob.set(job);
+        if (job.status !== 'Running') {
+          this.finishSyncJob(job);
+        }
+      },
+      error: () => {
+        this.stopPolling();
+        this.syncingKey.set(null);
+      },
+    });
+  }
+
+  private finishSyncJob(job: ListingSyncJobSnapshot): void {
+    this.stopPolling();
+    this.syncingKey.set(null);
+
+    if (job.status === 'Failed') {
+      this.feedbackError.set(true);
+      this.feedbackMessage.set(job.errorMessage || `Listing sync failed for ${job.channelId}/${job.accountId}.`);
+      return;
+    }
+
+    this.feedbackError.set(false);
+    this.feedbackMessage.set(
+      `Synced ${job.channelId}/${job.accountId}: ${job.fetchedCount} fetched across ${job.pagesProcessed} page(s), ${job.linkedCount} linked` +
+        (job.createdSkusCount > 0 ? `, ${job.createdSkusCount} new SKUs created` : '') +
+        (job.unmatchedCount > 0 ? `, ${job.unmatchedCount} unmatched` : '') +
+        (job.retriedOrdersCount > 0
+          ? `, ${job.allocatedOrdersCount}/${job.retriedOrdersCount} unmapped orders allocated`
+          : '') +
+        '.'
+    );
+    if (job.createdSkusCount > 0) {
+      this.api.listSkus().subscribe((items) => this.skus.set(items));
+    }
   }
 
   syncOrders(channelId: string, accountId: string): void {
@@ -526,11 +597,12 @@ export class IntegrationsPageComponent implements OnInit {
       })
       .subscribe({
         next: () => {
-          this.lastSync.update((cur) =>
+          this.activeSyncJob.update((cur) =>
             cur
               ? {
                   ...cur,
                   linkedCount: cur.linkedCount + 1,
+                  unmatchedCount: Math.max(0, cur.unmatchedCount - 1),
                   unmatchedListings: cur.unmatchedListings.filter(
                     (u) => u.externalListingId !== item.externalListingId
                   ),

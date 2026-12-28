@@ -7,7 +7,6 @@ namespace OmniHub.Api.Integrations;
 
 internal static class IntegrationsEndpoints
 {
-    private const int MaxSyncPages = 50;
     private const int MaxWebhookBodyBytes = 2 * 1024 * 1024;
     private static readonly Guid DefaultWarehouseId = Guid.Parse("00000000-0000-0000-0000-000000000001");
 
@@ -130,14 +129,12 @@ internal static class IntegrationsEndpoints
             return deleted ? Results.NoContent() : Results.NotFound();
         });
 
-        group.MapPost("/{channelId}/sync-listings", async (
+        group.MapPost("/{channelId}/sync-listings", (
             string channelId,
             SyncListingsRequest? req,
             ITenantContext tenant,
             IEnumerable<IListingCatalogProvider> providers,
-            ICatalogService catalog,
-            IOrderIntake orderIntake,
-            CancellationToken ct) =>
+            ListingSyncJobService jobService) =>
         {
             var normalizedChannel = channelId.Trim().ToLowerInvariant();
             var provider = providers.FirstOrDefault(p =>
@@ -152,59 +149,23 @@ internal static class IntegrationsEndpoints
             var createMissingSkus = req?.CreateMissingSkus ?? false;
             var retryUnmappedOrders = req?.RetryUnmappedOrders ?? true;
 
-            var fetched = new List<ImportedChannelListingInput>();
-            SyncCursor? cursor = null;
-
-            for (var pageIndex = 0; pageIndex < MaxSyncPages; pageIndex++)
-            {
-                var page = await provider.FetchListingsPageAsync(tenant.TenantId, accountId, cursor, ct).ConfigureAwait(false);
-                foreach (var item in page.Listings)
-                {
-                    fetched.Add(new ImportedChannelListingInput(
-                        item.ExternalListingId,
-                        item.ExternalSku,
-                        item.Title,
-                        item.Price,
-                        item.Currency));
-                }
-
-                if (page.NextCursor is null)
-                {
-                    break;
-                }
-
-                cursor = page.NextCursor;
-            }
-
-            var importResult = await catalog.ImportChannelListingsAsync(
-                new ImportChannelListingsCommand(tenant.TenantId, provider.ChannelId, fetched, createMissingSkus),
-                ct).ConfigureAwait(false);
-
-            var retriedOrders = 0;
-            var allocatedOrders = 0;
-
-            if (retryUnmappedOrders && importResult.LinkedCount > 0)
-            {
-                var unmappedOrders = await orderIntake.ListOrdersAsync(tenant.TenantId, "UNMAPPED", ct).ConfigureAwait(false);
-                foreach (var order in unmappedOrders.Where(o => string.Equals(o.ChannelId, provider.ChannelId, StringComparison.OrdinalIgnoreCase)))
-                {
-                    retriedOrders++;
-                    var retry = await orderIntake.RetryAllocationAsync(tenant.TenantId, order.OrderId, ct).ConfigureAwait(false);
-                    if (retry is not null && string.Equals(retry.Status, "RESERVED", StringComparison.Ordinal))
-                    {
-                        allocatedOrders++;
-                    }
-                }
-            }
-
-            return Results.Ok(new SyncListingsResponse(
+            var job = jobService.StartJob(
+                tenant.TenantId,
                 provider.ChannelId,
-                importResult.FetchedCount,
-                importResult.LinkedCount,
-                importResult.CreatedSkusCount,
-                retriedOrders,
-                allocatedOrders,
-                importResult.UnmatchedListings));
+                accountId,
+                createMissingSkus,
+                retryUnmappedOrders);
+
+            return Results.Accepted($"/api/integrations/sync-jobs/{job.JobId}", job);
+        });
+
+        group.MapGet("/sync-jobs/{jobId:guid}", (
+            Guid jobId,
+            ITenantContext tenant,
+            ListingSyncJobService jobService) =>
+        {
+            var job = jobService.GetJob(tenant.TenantId, jobId);
+            return job is null ? Results.NotFound() : Results.Ok(job);
         });
 
         group.MapPost("/{channelId}/sync-orders", async (

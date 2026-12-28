@@ -71,6 +71,7 @@ builder.Services.AddDataProtection();
 builder.Services.AddSingleton<PostgresChannelAccountStore>();
 builder.Services.AddSingleton<IChannelAccountStore>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
 builder.Services.AddSingleton<IChannelAccountConfigResolver>(sp => sp.GetRequiredService<PostgresChannelAccountStore>());
+builder.Services.AddSingleton<ListingSyncJobService>();
 
 var app = builder.Build();
 
@@ -82,6 +83,7 @@ app.UseExceptionHandler(exceptionApp =>
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
         var (statusCode, title) = exception switch
         {
+            ConnectorOperationException ex => (StatusCodes.Status502BadGateway, ex.Message),
             UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "Access denied."),
             ArgumentException => (StatusCodes.Status400BadRequest, "Invalid request parameters."),
             InvalidOperationException => (StatusCodes.Status409Conflict, "Operation could not be completed."),
