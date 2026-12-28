@@ -34,6 +34,7 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
                 <th>External Order</th>
                 <th>Channel</th>
                 <th>Status</th>
+                <th>Created</th>
                 <th>Tracking</th>
               </tr>
             </thead>
@@ -43,10 +44,11 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
                   <td><code>{{ order.externalOrderId }}</code></td>
                   <td>{{ order.channelId }}</td>
                   <td><span class="badge" [attr.data-status]="order.status">{{ order.status }}</span></td>
+                  <td class="muted">{{ order.createdAt | date:'yyyy-MM-dd HH:mm' }}</td>
                   <td>{{ order.trackingNumber ?? '—' }}</td>
                 </tr>
               } @empty {
-                <tr><td colspan="4" class="muted">No orders in this status.</td></tr>
+                <tr><td colspan="5" class="muted">No orders in this status.</td></tr>
               }
             </tbody>
           </table>
@@ -55,7 +57,10 @@ import { OmniHubApiClient, OrderDetailDto, OrderSummaryDto } from '../../core/om
         <aside class="card detail-panel stack">
           @if (selectedOrder(); as detail) {
             <h2>Order {{ detail.externalOrderId }}</h2>
-            <p><span class="badge" [attr.data-status]="detail.status">{{ detail.status }}</span></p>
+            <p class="muted" style="margin: 0;">
+              <span class="badge" [attr.data-status]="detail.status">{{ detail.status }}</span>
+              <span style="margin-left: 0.5rem;">Created {{ detail.createdAt | date:'yyyy-MM-dd HH:mm:ss' }}</span>
+            </p>
             @if (detail.statusReason) {
               <p class="alert warning">{{ detail.statusReason }}</p>
             }
