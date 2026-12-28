@@ -161,11 +161,12 @@ internal sealed partial class ShopifyChannelAdapter(
             throw new ConnectorOperationException("Per-tenant Shopify rate limit exceeded while syncing listings.", 429);
         }
 
-        var path = $"/admin/api/{options.Value.ApiVersion}/products.json?limit={pageSize}&fields=id,title,variants";
-        if (cursor is not null && !string.IsNullOrWhiteSpace(cursor.Value))
-        {
-            path += $"&since_id={Uri.EscapeDataString(cursor.Value.Trim())}";
-        }
+        // Shopify sorts products.json alphabetically by title unless since_id is explicitly provided;
+        // always pass since_id=0 on page 1 so keyset pagination stays strictly ordered by id ASC.
+        var sinceId = cursor is not null && !string.IsNullOrWhiteSpace(cursor.Value)
+            ? cursor.Value.Trim()
+            : "0";
+        var path = $"/admin/api/{options.Value.ApiVersion}/products.json?limit={pageSize}&since_id={Uri.EscapeDataString(sinceId)}&fields=id,title,variants";
 
         var requestUri = new Uri(baseUri, path);
         var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
