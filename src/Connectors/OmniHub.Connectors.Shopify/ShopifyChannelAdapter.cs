@@ -196,7 +196,7 @@ internal sealed partial class ShopifyChannelAdapter(
 
         var requestUri = new Uri(
             baseUri,
-            $"/admin/api/{options.Value.ApiVersion}/orders.json?status=any&limit=50&order=updated_at+asc&updated_at_min={Uri.EscapeDataString(cursor.Value)}");
+            $"/admin/api/{options.Value.ApiVersion}/orders.json?status=any&limit=250&order=updated_at+asc&updated_at_min={Uri.EscapeDataString(cursor.Value)}");
 
         var accessToken = await tokenCache.ResolveAccessTokenAsync(account, baseUri, ct).ConfigureAwait(false);
         var client = httpClientFactory.CreateClient(ShopifyConnectorRegistration.ReadClientName);

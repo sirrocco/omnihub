@@ -202,7 +202,7 @@ internal static class IntegrationsEndpoints
             var backordered = 0;
             var cursor = new SyncCursor(since);
 
-            for (var pageIndex = 0; pageIndex < 10; pageIndex++)
+            for (var pageIndex = 0; pageIndex < 100; pageIndex++)
             {
                 var page = await provider.PollOrdersSinceAsync(tenant.TenantId, accountId, cursor, ct)
                     .ConfigureAwait(false);
@@ -247,7 +247,7 @@ internal static class IntegrationsEndpoints
                     }
                 }
 
-                if (page.Orders.Count < 50 || string.Equals(page.NextCursor.Value, cursor.Value, StringComparison.Ordinal))
+                if (string.Equals(page.NextCursor.Value, cursor.Value, StringComparison.Ordinal))
                 {
                     break;
                 }
