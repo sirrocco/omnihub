@@ -21,10 +21,14 @@ import {
           <h1>Integrations &amp; Store Accounts</h1>
           <p class="subtitle">Connect unlimited stores per tenant with encrypted credentials, schema-driven settings, and automated listing sync (ADR-003).</p>
         </div>
-        <div class="sync-options">
+        <div class="sync-options stack" style="gap: 0.35rem;">
           <label class="checkbox-label">
             <input type="checkbox" [(ngModel)]="createMissingSkus" name="createMissingSkus" />
             Create missing warehouse SKUs on sync
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" [(ngModel)]="importInitialStock" name="importInitialStock" />
+            Import initial stock (for SKUs with 0 balance)
           </label>
         </div>
       </header>
@@ -45,6 +49,7 @@ import {
             <span class="muted">
               Page {{ job.pagesProcessed }} &middot; {{ job.fetchedCount }} fetched &middot; {{ job.linkedCount }} linked
               @if (job.createdSkusCount > 0) { &middot; {{ job.createdSkusCount }} new SKUs }
+              @if (job.stockSeededCount > 0) { &middot; {{ job.stockSeededCount }} stock seeded }
               @if (job.unmatchedCount > 0) { &middot; {{ job.unmatchedCount }} unmatched }
             </span>
           </div>
@@ -318,6 +323,7 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
   formAccountId = 'default';
   formDisplayName = '';
   createMissingSkus = false;
+  importInitialStock = false;
 
   ngOnDestroy(): void {
     this.stopPolling();
@@ -481,6 +487,7 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
       .syncChannelListings(channelId, {
         channelAccountId: accountId,
         createMissingSkus: this.createMissingSkus,
+        importInitialStock: this.importInitialStock,
         retryUnmappedOrders: true,
       })
       .subscribe({
@@ -531,9 +538,10 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
     this.feedbackMessage.set(
       `Synced ${job.channelId}/${job.accountId}: ${job.fetchedCount} fetched across ${job.pagesProcessed} page(s), ${job.linkedCount} linked` +
         (job.createdSkusCount > 0 ? `, ${job.createdSkusCount} new SKUs created` : '') +
+        (job.stockSeededCount > 0 ? `, ${job.stockSeededCount} SKUs stock seeded` : '') +
         (job.unmatchedCount > 0 ? `, ${job.unmatchedCount} unmatched` : '') +
         (job.retriedOrdersCount > 0
-          ? `, ${job.allocatedOrdersCount}/${job.retriedOrdersCount} unmapped orders allocated`
+          ? `, ${job.allocatedOrdersCount}/${job.retriedOrdersCount} orders allocated`
           : '') +
         '.'
     );

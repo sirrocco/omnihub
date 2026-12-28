@@ -82,6 +82,7 @@ export interface ListingSyncJobSnapshot {
   fetchedCount: number;
   linkedCount: number;
   createdSkusCount: number;
+  stockSeededCount: number;
   unmatchedCount: number;
   retriedOrdersCount: number;
   allocatedOrdersCount: number;
@@ -202,7 +203,12 @@ export class OmniHubApiClient {
 
   syncChannelListings(
     channelId: string,
-    body: { channelAccountId?: string; createMissingSkus?: boolean; retryUnmappedOrders?: boolean }
+    body: {
+      channelAccountId?: string;
+      createMissingSkus?: boolean;
+      importInitialStock?: boolean;
+      retryUnmappedOrders?: boolean;
+    }
   ): Observable<ListingSyncJobSnapshot> {
     return this.http.post<ListingSyncJobSnapshot>(`/api/integrations/${encodeURIComponent(channelId)}/sync-listings`, body);
   }

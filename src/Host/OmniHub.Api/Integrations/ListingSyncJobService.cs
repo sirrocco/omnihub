@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Connectors.Sdk;
+using OmniHub.Inventory.Contracts;
 using OmniHub.Orders.Contracts;
 using OmniHub.Platform.Abstractions;
 
@@ -16,6 +17,7 @@ internal sealed record ListingSyncJobSnapshot(
     int FetchedCount,
     int LinkedCount,
     int CreatedSkusCount,
+    int StockSeededCount,
     int UnmatchedCount,
     int RetriedOrdersCount,
     int AllocatedOrdersCount,
@@ -32,6 +34,8 @@ internal sealed partial class ListingSyncJobService(
 {
     private const int MaxSyncPages = 200;
     private const int MaxReturnedUnmatched = 100;
+    private static readonly Guid DefaultWarehouseId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    private static readonly Guid DefaultBinId = Guid.Parse("00000000-0000-0000-0000-000000000001");
 
     private readonly ConcurrentDictionary<Guid, JobEntry> _jobs = new();
 
@@ -40,6 +44,7 @@ internal sealed partial class ListingSyncJobService(
         string channelId,
         string accountId,
         bool createMissingSkus,
+        bool importInitialStock,
         bool retryUnmappedOrders)
     {
         PruneOldJobs();
@@ -55,6 +60,7 @@ internal sealed partial class ListingSyncJobService(
             FetchedCount: 0,
             LinkedCount: 0,
             CreatedSkusCount: 0,
+            StockSeededCount: 0,
             UnmatchedCount: 0,
             RetriedOrdersCount: 0,
             AllocatedOrdersCount: 0,
@@ -66,7 +72,7 @@ internal sealed partial class ListingSyncJobService(
         var entry = new JobEntry(tenantId, initial);
         _jobs[jobId] = entry;
 
-        _ = Task.Run(() => RunJobAsync(entry, createMissingSkus, retryUnmappedOrders));
+        _ = Task.Run(() => RunJobAsync(entry, createMissingSkus, importInitialStock, retryUnmappedOrders));
         return initial;
     }
 
@@ -80,7 +86,7 @@ internal sealed partial class ListingSyncJobService(
         return null;
     }
 
-    private async Task RunJobAsync(JobEntry entry, bool createMissingSkus, bool retryUnmappedOrders)
+    private async Task RunJobAsync(JobEntry entry, bool createMissingSkus, bool importInitialStock, bool retryUnmappedOrders)
     {
         var tenantId = entry.TenantId;
         var channelId = entry.Snapshot.ChannelId;
@@ -90,6 +96,7 @@ internal sealed partial class ListingSyncJobService(
         var fetchedTotal = 0;
         var linkedTotal = 0;
         var createdSkusTotal = 0;
+        var stockSeededTotal = 0;
         var unmatchedTotal = 0;
         var unmatchedSample = new List<UnmatchedChannelListingDto>();
 
@@ -98,6 +105,7 @@ internal sealed partial class ListingSyncJobService(
             using var scope = scopeFactory.CreateScope();
             var providers = scope.ServiceProvider.GetRequiredService<IEnumerable<IListingCatalogProvider>>();
             var catalog = scope.ServiceProvider.GetRequiredService<ICatalogService>();
+            var inventoryLedger = scope.ServiceProvider.GetRequiredService<IInventoryLedger>();
             var orderIntake = scope.ServiceProvider.GetRequiredService<IOrderIntake>();
 
             var provider = providers.FirstOrDefault(p =>
@@ -125,6 +133,50 @@ internal sealed partial class ListingSyncJobService(
                     new ImportChannelListingsCommand(tenantId, provider.ChannelId, inputs, createMissingSkus),
                     CancellationToken.None).ConfigureAwait(false);
 
+                // Optional idempotent onboarding stock seed through the append-only InventoryLedger (ADR-002).
+                if (importInitialStock && pageResult.LinkedListings is { Count: > 0 })
+                {
+                    var listingBySku = page.Listings
+                        .Where(l => !string.IsNullOrWhiteSpace(l.ExternalSku) && l.ChannelStock is > 0)
+                        .GroupBy(l => l.ExternalSku.Trim(), StringComparer.Ordinal)
+                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+                    foreach (var linked in pageResult.LinkedListings)
+                    {
+                        if (!listingBySku.TryGetValue(linked.ExternalSku, out var channelItem) || channelItem.ChannelStock is not > 0)
+                        {
+                            continue;
+                        }
+
+                        var existingBalance = await inventoryLedger
+                            .GetBalanceAsync(tenantId, DefaultWarehouseId, linked.SkuId, CancellationToken.None)
+                            .ConfigureAwait(false);
+
+                        if (existingBalance is not null && existingBalance.OnHandQty > 0)
+                        {
+                            continue;
+                        }
+
+                        var currency = !string.IsNullOrWhiteSpace(channelItem.Currency) && channelItem.Currency.Trim().Length == 3
+                            ? channelItem.Currency.Trim().ToUpperInvariant()
+                            : "USD";
+
+                        await inventoryLedger.ReceiveAsync(
+                            new ReceiveInventoryCommand(
+                                tenantId,
+                                DefaultWarehouseId,
+                                DefaultBinId,
+                                linked.SkuId,
+                                channelItem.ChannelStock.Value,
+                                Math.Max(0m, channelItem.Price),
+                                currency,
+                                IdempotencyKey: $"initial-stock:{provider.ChannelId}:{accountId}:{linked.SkuId}"),
+                            CancellationToken.None).ConfigureAwait(false);
+
+                        stockSeededTotal++;
+                    }
+                }
+
                 pagesProcessed++;
                 fetchedTotal += pageResult.FetchedCount;
                 linkedTotal += pageResult.LinkedCount;
@@ -143,6 +195,7 @@ internal sealed partial class ListingSyncJobService(
                     FetchedCount = fetchedTotal,
                     LinkedCount = linkedTotal,
                     CreatedSkusCount = createdSkusTotal,
+                    StockSeededCount = stockSeededTotal,
                     UnmatchedCount = unmatchedTotal,
                     UnmatchedListings = [.. unmatchedSample],
                 };
@@ -160,11 +213,22 @@ internal sealed partial class ListingSyncJobService(
             var retriedOrders = 0;
             var allocatedOrders = 0;
 
-            if (retryUnmappedOrders && linkedTotal > 0)
+            if (retryUnmappedOrders && (linkedTotal > 0 || stockSeededTotal > 0))
             {
-                var unmappedOrders = await orderIntake.ListOrdersAsync(tenantId, "UNMAPPED", CancellationToken.None)
-                    .ConfigureAwait(false);
-                foreach (var order in unmappedOrders.Where(o => string.Equals(o.ChannelId, channelId, StringComparison.OrdinalIgnoreCase)))
+                var candidates = new List<OrderSummaryDto>();
+                if (linkedTotal > 0)
+                {
+                    candidates.AddRange(await orderIntake.ListOrdersAsync(tenantId, "UNMAPPED", CancellationToken.None).ConfigureAwait(false));
+                }
+
+                if (stockSeededTotal > 0)
+                {
+                    candidates.AddRange(await orderIntake.ListOrdersAsync(tenantId, "BACKORDERED", CancellationToken.None).ConfigureAwait(false));
+                }
+
+                foreach (var order in candidates
+                    .Where(o => string.Equals(o.ChannelId, channelId, StringComparison.OrdinalIgnoreCase))
+                    .DistinctBy(o => o.OrderId))
                 {
                     retriedOrders++;
                     var retry = await orderIntake.RetryAllocationAsync(tenantId, order.OrderId, CancellationToken.None)

@@ -69,11 +69,16 @@ public sealed record UnmatchedChannelListingDto(
     decimal Price,
     string Currency);
 
+public sealed record LinkedChannelListingDto(
+    string ExternalSku,
+    Guid SkuId);
+
 public sealed record ChannelListingImportResult(
     int FetchedCount,
     int LinkedCount,
     int CreatedSkusCount,
-    IReadOnlyList<UnmatchedChannelListingDto> UnmatchedListings);
+    IReadOnlyList<UnmatchedChannelListingDto> UnmatchedListings,
+    IReadOnlyList<LinkedChannelListingDto>? LinkedListings = null);
 
 /// <summary>
 /// Deep module facade for PIM SKUs, 1-level bundles, and multi-channel SKU-to-listing mappings.

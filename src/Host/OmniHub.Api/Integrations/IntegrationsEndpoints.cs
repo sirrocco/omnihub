@@ -147,6 +147,7 @@ internal static class IntegrationsEndpoints
 
             var accountId = string.IsNullOrWhiteSpace(req?.ChannelAccountId) ? "default" : req.ChannelAccountId.Trim();
             var createMissingSkus = req?.CreateMissingSkus ?? false;
+            var importInitialStock = req?.ImportInitialStock ?? false;
             var retryUnmappedOrders = req?.RetryUnmappedOrders ?? true;
 
             var job = jobService.StartJob(
@@ -154,6 +155,7 @@ internal static class IntegrationsEndpoints
                 provider.ChannelId,
                 accountId,
                 createMissingSkus,
+                importInitialStock,
                 retryUnmappedOrders);
 
             return Results.Accepted($"/api/integrations/sync-jobs/{job.JobId}", job);
@@ -380,6 +382,7 @@ internal static class IntegrationsEndpoints
     internal sealed record SyncListingsRequest(
         string? ChannelAccountId = null,
         bool CreateMissingSkus = false,
+        bool ImportInitialStock = false,
         bool RetryUnmappedOrders = true);
 
     internal sealed record SyncListingsResponse(

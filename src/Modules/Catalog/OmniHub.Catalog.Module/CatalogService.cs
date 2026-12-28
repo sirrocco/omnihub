@@ -525,7 +525,8 @@ internal sealed class CatalogService(
             FetchedCount: command.Listings.Count,
             LinkedCount: toLink.Length,
             CreatedSkusCount: createdSkusCount,
-            UnmatchedListings: unmatched);
+            UnmatchedListings: unmatched,
+            LinkedListings: toLink.Select(x => new LinkedChannelListingDto(x.ExternalSku, existingSkus[x.ExternalSku])).ToArray());
     }
 
     private sealed record SkuCodeLookupRow(Guid SkuId, string SkuCode);
