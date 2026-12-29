@@ -53,4 +53,7 @@ All non-trivial code, API, schema, and integration changes **must** apply these 
 - `/new-connector {Vendor} {marketplace|courier|both}` — Scaffold an isolated connector with split Polly v8 pipelines.
 
 ## Definition of Done
-Before finishing any code change, run `dotnet build` and `dotnet test` (including `OmniHub.ArchTests`).
+Before finishing any feature or non-trivial code change:
+1. Run `dotnet build` and `dotnet test` (including `OmniHub.ArchTests`, plus Angular build & Playwright E2E when frontend/BFF code changed).
+2. Send the uncommitted changes to a read-only `research` subagent for an adversarial code review applying all three design skills (`/software-design`, `/data-intensive-design`, `/security-by-design`), and fix any Critical/High findings.
+3. Always commit the verified changes to git with a clear conventional commit message once the build, tests, and subagent review are green.

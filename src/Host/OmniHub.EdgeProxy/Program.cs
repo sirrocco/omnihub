@@ -10,17 +10,6 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddOmniHubObservability("OmniHub.EdgeProxy");
 
-// Secure by Design (Fail-Fast Startup): never run Production EdgeProxy without signing & control-plane keys.
-if (!builder.Environment.IsDevelopment())
-{
-    if (string.IsNullOrWhiteSpace(builder.Configuration["Security:EdgeSigningKey"]) ||
-        string.IsNullOrWhiteSpace(builder.Configuration["Security:ControlPlaneAdminKey"]))
-    {
-        throw new InvalidOperationException(
-            "Production EdgeProxy requires Security:EdgeSigningKey and Security:ControlPlaneAdminKey.");
-    }
-}
-
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -98,6 +87,17 @@ builder.Services
     });
 
 var app = builder.Build();
+
+// Secure by Design (Fail-Fast Startup): never run Production EdgeProxy without signing & control-plane keys.
+if (!app.Environment.IsDevelopment())
+{
+    if (string.IsNullOrWhiteSpace(app.Configuration["Security:EdgeSigningKey"]) ||
+        string.IsNullOrWhiteSpace(app.Configuration["Security:ControlPlaneAdminKey"]))
+    {
+        throw new InvalidOperationException(
+            "Production EdgeProxy requires Security:EdgeSigningKey and Security:ControlPlaneAdminKey.");
+    }
+}
 
 app.UseRateLimiter();
 

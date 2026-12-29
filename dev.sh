@@ -144,6 +144,7 @@ done
   ASPNETCORE_ENVIRONMENT=Development \
   CoreApi__BaseUrl=https://localhost:5001/ \
   CoreApi__WorkerApiKey=dev-local-worker-api-key-replace-in-prod \
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
   dotnet run --no-build --project src/Host/OmniHub.ConnectorWorker --urls http://localhost:5002 2>&1 \
   | prefix_logs "WORKER" "$C_WRK"
 ) &
@@ -153,10 +154,38 @@ PIDS+=($!)
 (
   ASPNETCORE_ENVIRONMENT=Development \
   Security__EdgeSigningKey=dev-local-edge-signing-key-replace-in-prod \
+  Security__ControlPlaneAdminKey=dev-local-admin-key-replace-in-prod \
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
   dotnet run --no-build --project src/Host/OmniHub.EdgeProxy --urls https://localhost:5000 2>&1 \
   | prefix_logs "EDGE  " "$C_EDG"
 ) &
 PIDS+=($!)
+
+# Idempotently seed local dev workspace ('myshop') + Platform Admin user (dev-only, never in Production code)
+DEV_ADMIN_KEY="dev-local-admin-key-replace-in-prod"
+DEV_TENANT_SLUG="myshop"
+DEV_ADMIN_EMAIL="admin@omnihub.local"
+DEV_ADMIN_PASS="OmniHubDev!2026"
+
+TENANT_JSON=$(curl -sk -H "X-OmniHub-Admin-Key: ${DEV_ADMIN_KEY}" \
+  "https://localhost:5001/api/tenants/by-slug/${DEV_TENANT_SLUG}" 2>/dev/null || true)
+
+if [[ -z "$TENANT_JSON" || "$TENANT_JSON" != *"tenantId"* ]]; then
+  TENANT_JSON=$(curl -sk -X POST -H "Content-Type: application/json" -H "X-OmniHub-Admin-Key: ${DEV_ADMIN_KEY}" \
+    -d "{\"slug\":\"${DEV_TENANT_SLUG}\",\"name\":\"My Demo Shop\"}" \
+    "https://localhost:5001/api/tenants" 2>/dev/null || true)
+fi
+
+DEV_TENANT_ID=$(printf '%s' "$TENANT_JSON" | sed -n 's/.*"value":"\([0-9a-fA-F-]*\)".*/\1/p')
+if [[ -z "$DEV_TENANT_ID" ]]; then
+  DEV_TENANT_ID=$(printf '%s' "$TENANT_JSON" | sed -n 's/.*"tenantId":"\([0-9a-fA-F-]*\)".*/\1/p')
+fi
+
+if [[ -n "$DEV_TENANT_ID" ]]; then
+  curl -sk -X POST -H "Content-Type: application/json" -H "X-OmniHub-Admin-Key: ${DEV_ADMIN_KEY}" \
+    -d "{\"email\":\"${DEV_ADMIN_EMAIL}\",\"displayName\":\"Local Admin\",\"password\":\"${DEV_ADMIN_PASS}\",\"role\":\"Admin\",\"isPlatformAdmin\":true,\"mustChangePassword\":false}" \
+    "https://localhost:5001/api/tenants/${DEV_TENANT_ID}/members" >/dev/null 2>&1 || true
+fi
 
 # 4. Angular SPA (:4200) — use mkcert HTTPS automatically when .certs/localhost.pem is present
 WEB_ARGS=(--proxy-config proxy.conf.json --allowed-hosts .localhost)
@@ -176,7 +205,7 @@ cat <<EOF
 
 ==> 4/4 OmniHub local stack starting! Press Ctrl+C to stop all app processes.
 
-  Angular SPA:        ${WEB_SCHEME}://myshop.localhost:4200  (or ${WEB_SCHEME}://localhost:4200)
+  Angular SPA:        ${WEB_SCHEME}://myshop.localhost:4200  (sign in with ${DEV_ADMIN_EMAIL} / ${DEV_ADMIN_PASS})
   OmniHub.Api:        https://localhost:5001 (Scalar docs: https://localhost:5001/scalar/v1)
   OmniHub.EdgeProxy:  https://localhost:5000
   ConnectorWorker:    http://localhost:5002

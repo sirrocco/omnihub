@@ -20,7 +20,7 @@ test.describe('OmniHub Full-Stack Smoke E2E (Real Backend + Postgres)', () => {
     const slug = `e2e-${Date.now().toString(36)}`;
     const createTenantResp = await request.post(`${apiUrl}/api/tenants`, {
       headers: { 'X-OmniHub-Admin-Key': adminKey },
-      data: { slug, displayName: `E2E Smoke ${slug}` },
+      data: { slug, name: `E2E Smoke ${slug}` },
     });
     expect(createTenantResp.ok()).toBeTruthy();
     const createdTenant = await createTenantResp.json();

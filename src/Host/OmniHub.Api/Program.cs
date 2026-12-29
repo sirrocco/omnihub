@@ -195,6 +195,13 @@ app.Use(async (context, next) =>
     await next();
 });
 
+if (app.Environment.IsDevelopment() && app.Configuration.GetValue("Database:AutoMigrate", false))
+{
+    var migrator = app.Services.GetRequiredService<IDatabaseMigrator>();
+    await migrator.MigrateControlPlaneAsync();
+    await migrator.MigrateCellAsync("shared-1");
+}
+
 var enableApiDocs = app.Environment.IsDevelopment() || app.Configuration.GetValue("ApiDocs:Enabled", false);
 if (enableApiDocs)
 {

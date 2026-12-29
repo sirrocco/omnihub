@@ -59,8 +59,10 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         var tenantAId = await CreateTenantAsync(slugA, "Tenant Alpha");
         var tenantBId = await CreateTenantAsync(slugB, "Tenant Beta");
 
-        await ProvisionMemberAsync(tenantAId, "operator@alpha.test", "AlphaPassword!2026", "Admin");
-        await ProvisionMemberAsync(tenantBId, "operator@beta.test", "BetaPassword!2026", "Admin");
+        var alphaEmail = $"operator@{slugA}.test";
+        var betaEmail = $"operator@{slugB}.test";
+        await ProvisionMemberAsync(tenantAId, alphaEmail, "AlphaPassword!2026", "Admin");
+        await ProvisionMemberAsync(tenantBId, betaEmail, "BetaPassword!2026", "Admin");
 
         using var edgeClient = fixture.EdgeProxyFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -78,14 +80,14 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         // 2. Wrong password -> 401
         using (var wrongPwdReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slugA}.localhost/bff/login"))
         {
-            wrongPwdReq.Content = JsonContent.Create(new { email = "operator@alpha.test", password = "WrongPassword!999", tenantSlug = slugA });
+            wrongPwdReq.Content = JsonContent.Create(new { email = alphaEmail, password = "WrongPassword!999", tenantSlug = slugA });
             var wrongPwdResp = await edgeClient.SendAsync(wrongPwdReq);
             Assert.Equal(HttpStatusCode.Unauthorized, wrongPwdResp.StatusCode);
         }
 
         // 3. Login on tenant A & B subdomains -> receives HttpOnly SameSite=Lax cookie
-        var cookieA = await LoginViaEdgeProxyAsync(edgeClient, slugA, "operator@alpha.test", "AlphaPassword!2026");
-        var cookieB = await LoginViaEdgeProxyAsync(edgeClient, slugB, "operator@beta.test", "BetaPassword!2026");
+        var cookieA = await LoginViaEdgeProxyAsync(edgeClient, slugA, alphaEmail, "AlphaPassword!2026");
+        var cookieB = await LoginViaEdgeProxyAsync(edgeClient, slugB, betaEmail, "BetaPassword!2026");
 
         // 4. Cross-tenant subdomain spoofing: send Tenant A's cookie to Tenant B's host -> 403 Forbidden
         using (var spoofHostReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slugB}.localhost/api/catalog/skus"))
@@ -156,12 +158,15 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         var slug = $"rbac-{Guid.NewGuid():N}"[..14];
         var tenantId = await CreateTenantAsync(slug, "RBAC Merchant");
 
+        var packerEmail = $"packer@{slug}.test";
+        var opsEmail = $"ops-plus@{slug}.test";
+
         // 1. Packer with mustChangePassword=true
-        await ProvisionMemberAsync(tenantId, "packer@rbac.test", "TempPacker!2026", "Packer", mustChangePassword: true);
+        await ProvisionMemberAsync(tenantId, packerEmail, "TempPacker!2026", "Packer", mustChangePassword: true);
         // 2. Operator with extra integrations:manage permission
         await ProvisionMemberAsync(
             tenantId,
-            "ops-plus@rbac.test",
+            opsEmail,
             "OpsPlusPass!2026",
             "Operator",
             extraPermissions: ["integrations:manage"],
@@ -173,7 +178,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             HandleCookies = false,
         });
 
-        var packerCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "packer@rbac.test", "TempPacker!2026");
+        var packerCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, packerEmail, "TempPacker!2026");
 
         // Blocked server-side from /api/* until password is changed
         using (var blockedReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/orders"))
@@ -216,7 +221,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         }
 
         // Operator with extra integrations:manage permission gets 200 on integrations, still 403 on team
-        var opsCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "ops-plus@rbac.test", "OpsPlusPass!2026");
+        var opsCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, opsEmail, "OpsPlusPass!2026");
 
         using (var allowedIntReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/integrations/accounts"))
         {
@@ -236,7 +241,8 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
     {
         var slug = $"wh-{Guid.NewGuid():N}"[..14];
         var tenantId = await CreateTenantAsync(slug, "Webhook Merchant");
-        await ProvisionMemberAsync(tenantId, "ops@webhook.test", "WebhookPass!2026", "Admin");
+        var webhookEmail = $"ops@{slug}.test";
+        await ProvisionMemberAsync(tenantId, webhookEmail, "WebhookPass!2026", "Admin");
 
         using var edgeClient = fixture.EdgeProxyFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -244,7 +250,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             HandleCookies = false,
         });
 
-        var cookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "ops@webhook.test", "WebhookPass!2026");
+        var cookie = await LoginViaEdgeProxyAsync(edgeClient, slug, webhookEmail, "WebhookPass!2026");
 
         // Configure a Shopify account via EdgeProxy -> Api with a known webhook secret
         const string webhookSecret = "shpss_e2e_test_webhook_secret";
@@ -253,8 +259,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             upsertAccountReq.Headers.Add("Cookie", cookie);
             upsertAccountReq.Content = JsonContent.Create(new
             {
-                accountId = "ro-store",
-                displayName = "RO Flagship Store",
+                displayName = "RO Store",
                 fields = new Dictionary<string, string>
                 {
                     ["baseUrl"] = "https://ro-flagship.myshopify.com",
@@ -313,7 +318,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         using var apiClient = fixture.ApiFactory.CreateClient();
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/tenants");
         req.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", FullStackHttpFixture.AdminKey);
-        req.Content = JsonContent.Create(new { slug, displayName });
+        req.Content = JsonContent.Create(new { slug, name = displayName });
 
         var resp = await apiClient.SendAsync(req);
         Assert.True(resp.IsSuccessStatusCode, $"Tenant creation failed: {resp.StatusCode}");

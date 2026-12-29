@@ -1,12 +1,18 @@
 {
-  "/api": {
-    "target": "https://localhost:5001",
+  "/bff": {
+    "target": "https://localhost:5000",
     "secure": false,
-    "changeOrigin": true
+    "changeOrigin": false
+  },
+  "/api": {
+    "target": "https://localhost:5000",
+    "secure": false,
+    "changeOrigin": false
   },
   "/hubs": {
-    "target": "https://localhost:5001",
+    "target": "https://localhost:5000",
     "secure": false,
+    "changeOrigin": false,
     "ws": true
   }
 }
