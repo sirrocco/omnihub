@@ -42,13 +42,15 @@ Security is a first-class design requirement on **every** change—never a post-
 5. **Namespace external edges by `tenant_id`:** S3 prefixes (`tenants/{tenant_id}/`), cache/coalesce keys, webhook URLs (`/webhooks/{channel}/{tenant_id}`), and print daemon handshakes.
 6. **Keep `control_plane.*` separate from data-plane schemas** with zero cross-schema foreign keys.
 
-## Built-In Engineering Skills
-Invoke or apply the repo skills in `.agents/skills/` when appropriate:
+## Mandatory Default Design Skills
+All non-trivial code, API, schema, and integration changes **must** apply these three skills by default (read their `SKILL.md` before designing or refactoring):
+- @.agents/skills/software-design/SKILL.md (`/software-design`) — Apply *A Philosophy of Software Design* ("Design It Twice", deep modules, "design as if from the beginning", and complexity/red-flag audits).
+- @.agents/skills/data-intensive-design/SKILL.md (`/data-intensive-design`) — Apply *Designing Data-Intensive Applications* (ACID transactions, lock hierarchy, schema evolution, outbox/CDC, and partial-failure handling).
+- @.agents/skills/security-by-design/SKILL.md (`/security-by-design`) — Apply *Secure by Design*, STRIDE threat modeling, and OWASP API/ASVS checks.
+
+### Scaffolding Skills (On Demand)
 - `/new-module {Name}` — Scaffold a bounded-context module pair (`*.Contracts` + `*.Module`).
 - `/new-connector {Vendor} {marketplace|courier|both}` — Scaffold an isolated connector with split Polly v8 pipelines.
-- `/software-design` — Apply *A Philosophy of Software Design* ("Design It Twice" & complexity/red-flag audits).
-- `/data-intensive-design` — Apply *Designing Data-Intensive Applications* (concurrency, lock hierarchy, schema evolution & partial-failure audits).
-- `/security-by-design` — Apply *Secure by Design*, STRIDE threat modeling, and OWASP API/ASVS security audits.
 
 ## Definition of Done
 Before finishing any code change, run `dotnet build` and `dotnet test` (including `OmniHub.ArchTests`).
