@@ -1,5 +1,7 @@
 # OmniHub — Staged Delivery Roadmap (PoC → Merchant MVP → Scale)
 
+> **Looking for live TODO / DONE tracking?** See [PRODUCTION-CHECKLIST.md](./PRODUCTION-CHECKLIST.md) for the milestone-gated Go-Live checklist.
+
 This roadmap breaks OmniHub into incremental stages with hard test gates so each phase builds directly on the previous contracts with **zero throwaway rewrites**.
 
 - **Track A (Phases 0–3):** Architectural PoC proving all 6 ADRs end-to-end with sandbox connectors and a thin Angular operator UI.

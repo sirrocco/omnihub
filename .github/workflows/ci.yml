@@ -1,0 +1,65 @@
+name: CI — Build, Test & E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: .NET Build & Tests (Arch + Integration + HTTP E2E + Connectors)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            11.0.x
+          dotnet-quality: preview
+
+      - name: Restore & Build (Warnings as Errors)
+        run: dotnet build OmniHub.slnx --configuration Release
+
+      - name: Run Deterministic Test Suite (Excludes LiveSandbox Canaries)
+        run: dotnet test OmniHub.slnx --configuration Release --no-build --filter "Category!=LiveSandbox" --logger "trx;LogFileName=test-results.trx"
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-results
+          path: "**/TestResults/*.trx"
+
+  frontend-and-e2e:
+    name: Angular Build & Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install & Build Angular SPA
+        working-directory: src/Web/omnihub-web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Playwright & Chromium
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright Operator Workflow Tests
+        working-directory: tests/e2e
+        run: npm test

@@ -3,9 +3,12 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using OmniHub.Platform.Observability;
 using Yarp.ReverseProxy.Transforms;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.AddOmniHubObservability("OmniHub.EdgeProxy");
 
 builder.Services.AddHttpClient("ControlPlane", (sp, client) =>
 {

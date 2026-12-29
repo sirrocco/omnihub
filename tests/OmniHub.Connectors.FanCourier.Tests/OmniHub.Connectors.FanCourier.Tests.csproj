@@ -15,6 +15,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="Fixtures\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.FanCourier\OmniHub.Connectors.FanCourier.csproj" />
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Sdk\OmniHub.Connectors.Sdk.csproj" />
     <ProjectReference Include="..\..\src\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />

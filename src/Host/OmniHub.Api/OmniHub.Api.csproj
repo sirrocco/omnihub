@@ -5,10 +5,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
-    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
-    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
-    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
-    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
     <PackageReference Include="Scalar.AspNetCore" />
   </ItemGroup>
 
@@ -16,6 +12,7 @@
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Data\OmniHub.Platform.Data.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
+    <ProjectReference Include="..\..\Platform\OmniHub.Platform.Observability\OmniHub.Platform.Observability.csproj" />
     <ProjectReference Include="..\..\Modules\Automation\OmniHub.Automation.Module\OmniHub.Automation.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Catalog\OmniHub.Catalog.Module\OmniHub.Catalog.Module.csproj" />
     <ProjectReference Include="..\..\Modules\ControlPlane\OmniHub.ControlPlane.Module\OmniHub.ControlPlane.Module.csproj" />

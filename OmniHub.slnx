@@ -3,6 +3,7 @@
     <Project Path="src/Platform/OmniHub.Platform.Abstractions/OmniHub.Platform.Abstractions.csproj" />
     <Project Path="src/Platform/OmniHub.Platform.Data/OmniHub.Platform.Data.csproj" />
     <Project Path="src/Platform/OmniHub.Platform.Messaging/OmniHub.Platform.Messaging.csproj" />
+    <Project Path="src/Platform/OmniHub.Platform.Observability/OmniHub.Platform.Observability.csproj" />
   </Folder>
   <Folder Name="/src/Modules/">
     <Project Path="src/Modules/Automation/OmniHub.Automation.Contracts/OmniHub.Automation.Contracts.csproj" />
@@ -40,6 +41,7 @@
     <Project Path="tests/OmniHub.Connectors.Sandbox.Tests/OmniHub.Connectors.Sandbox.Tests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Shopify.Tests/OmniHub.Connectors.Shopify.Tests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Vendure.Tests/OmniHub.Connectors.Vendure.Tests.csproj" />
+    <Project Path="tests/OmniHub.E2E.Tests/OmniHub.E2E.Tests.csproj" />
     <Project Path="tests/OmniHub.Inventory.IntegrationTests/OmniHub.Inventory.IntegrationTests.csproj" />
   </Folder>
 </Solution>

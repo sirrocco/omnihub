@@ -16,5 +16,6 @@
     <ProjectReference Include="..\..\Modules\Shipping\OmniHub.Shipping.Contracts\OmniHub.Shipping.Contracts.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
     <ProjectReference Include="..\..\Platform\OmniHub.Platform.Messaging\OmniHub.Platform.Messaging.csproj" />
+    <ProjectReference Include="..\..\Platform\OmniHub.Platform.Observability\OmniHub.Platform.Observability.csproj" />
   </ItemGroup>
 </Project>

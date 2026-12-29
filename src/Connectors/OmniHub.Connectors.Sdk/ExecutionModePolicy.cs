@@ -35,10 +35,14 @@ public sealed class ExecutionModeListingPublisher(
         {
             var summary = $"Would push stock={availableQty} to {inner.ChannelId} listing '{externalListingId}'";
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushStock", externalListingId, summary));
-            return new ListingSyncOutcome.ShadowIntercepted("PushStock", summary);
+            var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushStock", summary);
+            ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushStock", intercepted);
+            return intercepted;
         }
 
-        return await inner.PushStockAsync(tenantId, channelAccountId, externalListingId, availableQty, ct).ConfigureAwait(false);
+        var outcome = await inner.PushStockAsync(tenantId, channelAccountId, externalListingId, availableQty, ct).ConfigureAwait(false);
+        ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushStock", outcome);
+        return outcome;
     }
 
     public async Task<ListingSyncOutcome> PushPriceAsync(
@@ -53,10 +57,14 @@ public sealed class ExecutionModeListingPublisher(
         {
             var summary = $"Would push price={price} {currency} to {inner.ChannelId} listing '{externalListingId}'";
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushPrice", externalListingId, summary));
-            return new ListingSyncOutcome.ShadowIntercepted("PushPrice", summary);
+            var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushPrice", summary);
+            ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushPrice", intercepted);
+            return intercepted;
         }
 
-        return await inner.PushPriceAsync(tenantId, channelAccountId, externalListingId, price, currency, ct).ConfigureAwait(false);
+        var outcome = await inner.PushPriceAsync(tenantId, channelAccountId, externalListingId, price, currency, ct).ConfigureAwait(false);
+        ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushPrice", outcome);
+        return outcome;
     }
 
     public async Task<ListingSyncOutcome> PushTrackingAsync(
@@ -71,10 +79,14 @@ public sealed class ExecutionModeListingPublisher(
         {
             var summary = $"Would push tracking={trackingNumber} ({carrierCode}) to {inner.ChannelId} order '{externalOrderId}'";
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushTracking", externalOrderId, summary));
-            return new ListingSyncOutcome.ShadowIntercepted("PushTracking", summary);
+            var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushTracking", summary);
+            ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushTracking", intercepted);
+            return intercepted;
         }
 
-        return await inner.PushTrackingAsync(tenantId, channelAccountId, externalOrderId, carrierCode, trackingNumber, ct).ConfigureAwait(false);
+        var outcome = await inner.PushTrackingAsync(tenantId, channelAccountId, externalOrderId, carrierCode, trackingNumber, ct).ConfigureAwait(false);
+        ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushTracking", outcome);
+        return outcome;
     }
 }
 
@@ -101,10 +113,14 @@ public sealed class ExecutionModeCarrierGateway(
             var simulatedTracking = $"SHADOW-{inner.CarrierCode.ToUpperInvariant()}-{request.OrderId:N}"[..Math.Min(32, 8 + inner.CarrierCode.Length + 32)];
             var summary = $"Simulated label for order '{request.OrderId}' via {inner.CarrierCode} (no carrier call made)";
             onIntercept?.Invoke(new ShadowInterceptRecord(request.TenantId, inner.CarrierCode, "CreateLabel", request.OrderId.ToString("D"), summary));
-            return new LabelCreationOutcome.ShadowSimulated(simulatedTracking, LabelFormat.Pdf, summary);
+            var simulated = new LabelCreationOutcome.ShadowSimulated(simulatedTracking, LabelFormat.Pdf, summary);
+            ConnectorTelemetry.RecordLabelOutcome(inner.CarrierCode, "CreateLabel", simulated);
+            return simulated;
         }
 
-        return await inner.CreateLabelAsync(request, idempotencyKey, ct).ConfigureAwait(false);
+        var outcome = await inner.CreateLabelAsync(request, idempotencyKey, ct).ConfigureAwait(false);
+        ConnectorTelemetry.RecordLabelOutcome(inner.CarrierCode, "CreateLabel", outcome);
+        return outcome;
     }
 
     public async Task<LabelReconciliationOutcome> ReconcileLabelAsync(
@@ -131,9 +147,13 @@ public sealed class ExecutionModeCarrierGateway(
         {
             var summary = $"Simulated cancellation of tracking '{trackingNumber}' via {inner.CarrierCode} (no carrier call made)";
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.CarrierCode, "CancelLabel", trackingNumber, summary));
-            return new LabelCancellationOutcome.ShadowSimulated(trackingNumber, summary);
+            var simulated = new LabelCancellationOutcome.ShadowSimulated(trackingNumber, summary);
+            ConnectorTelemetry.RecordCancelOutcome(inner.CarrierCode, simulated);
+            return simulated;
         }
 
-        return await inner.CancelLabelAsync(tenantId, channelAccountId, trackingNumber, ct).ConfigureAwait(false);
+        var outcome = await inner.CancelLabelAsync(tenantId, channelAccountId, trackingNumber, ct).ConfigureAwait(false);
+        ConnectorTelemetry.RecordCancelOutcome(inner.CarrierCode, outcome);
+        return outcome;
     }
 }

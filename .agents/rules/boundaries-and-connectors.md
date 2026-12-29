@@ -27,3 +27,9 @@ description: "Enforce APOSD information hiding, canonical connector failure cont
 
 5. **Public Visibility Discipline:**
    - Inside any `*.Module` project, only the static `*Module` DI/endpoint registration class may be `public`. Keep handlers, SQL queries, and internal models `internal`.
+
+6. **Mandatory Verification, Drift Detection & Observability for Every External Integration:**
+   - No new connector, marketplace, courier, or external provider (e.g., e-Factura/invoicing) is complete without:
+     1. **Sanitized Golden Vendor Fixtures** + deterministic contract/failure-mode/multi-tenant tests in `tests/OmniHub.Connectors.{Vendor}.Tests/`.
+     2. **Live Sandbox Canary Tests** tagged `[Trait("Category", "LiveSandbox")]` (when the vendor offers a sandbox/dev environment) so nightly CI detects upstream breaking changes.
+     3. **Observability & Deprecation Signals:** Pin explicit vendor API versions where supported, emit structured OpenTelemetry metrics/logs for permanent vs. retryable vs. timeout outcomes and vendor deprecation headers (`Deprecation`, `Sunset`, vendor-specific deprecation headers), and never log credentials or PII.

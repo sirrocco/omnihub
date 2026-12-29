@@ -1,0 +1,11 @@
+{
+  "response": [
+    {
+      "awbNumber": 2150009876543,
+      "cost": 21.45,
+      "vat": 4.08,
+      "routingCode": "TM-01",
+      "errors": null
+    }
+  ]
+}

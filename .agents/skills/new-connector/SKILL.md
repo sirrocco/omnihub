@@ -120,12 +120,18 @@ Implement `ICarrierGateway` from `OmniHub.Connectors.Sdk`:
 
 ---
 
-## 8. Add Contract & Failure-Mode Tests
-Create `tests/OmniHub.Connectors.{Vendor}.Tests/` (registered in `OmniHub.slnx` under `/tests/`) using `xUnit` and a stub `HttpMessageHandler` (zero live network calls):
-- **Mapping & Source-Gen test:** Verifies real anonymized vendor JSON fixtures deserialize via `{Vendor}JsonContext` and map to exact canonical types.
-- **Partial-failure tests (courier):** Asserts `400` -> `RejectedPermanent`, `429` (with `Retry-After`) -> `RetryableFailure`, and simulated socket timeout -> `UncertainTimeout` (with **zero** duplicate POST attempts sent to the stub handler).
-- **Dual-path parity test (marketplace):** Asserts the same order arriving via `ParseWebhookAsync` and `PollOrdersSinceAsync` produces the identical canonical order and idempotency key.
-- **Tenant rate-limit isolation test:** Asserts exhausting Tenant A's token bucket does not block Tenant B.
+## 8. Add Contract, Golden-Fixture, Live-Canary & Observability Coverage (Mandatory)
+Every new connector/vendor/external integration **must** ship with all of the following before it is considered done:
+
+1. **Deterministic Contract & Failure-Mode Tests (`tests/OmniHub.Connectors.{Vendor}.Tests/`, registered in `OmniHub.slnx` under `/tests/`):**
+   - **Recorded Golden Fixtures (`Fixtures/`):** Check in real, sanitized vendor JSON/XML payloads (including regional/regulatory edge cases like Romanian diacritics, B2B/fiscal fields, COD, partial refunds, and vendor error responses) and verify deserialization via `{Vendor}JsonContext` and exact mapping to canonical types.
+   - **Partial-failure tests (courier/side-effect):** Assert `400` → `RejectedPermanent`, `429` (with `Retry-After`) → `RetryableFailure`, and simulated socket timeout → `UncertainTimeout` (with **zero** duplicate POST attempts sent to the stub handler).
+   - **Dual-path parity test (marketplace):** Assert the same order arriving via `ParseWebhookAsync` and `PollOrdersSinceAsync` produces the identical canonical order and idempotency key.
+   - **Multi-tenant & security tests:** Assert isolated hosts/tokens/webhook secrets across multiple accounts & tenants, `OutboundUrlValidator` SSRF blocking, `ToString()` secret redaction, Shadow Mode interception, and per-tenant rate-limit isolation (exhausting Tenant A does not block Tenant B).
+2. **Nightly Live Sandbox Canary Tests (`[Trait("Category", "LiveSandbox")]`):**
+   - Add `{Vendor}LiveSandboxCanaryTests.cs` tagged with `[Trait("Category", "LiveSandbox")]` (skipping cleanly when sandbox env vars are not set locally, executed nightly in CI) to verify real auth/token refresh, read/poll, and safe create+cancel flows against the vendor's sandbox/dev account.
+3. **Observability & API Drift Signals:**
+   - Pin an explicit vendor API version in `{Vendor}Options` where supported, emit structured logs/OpenTelemetry signals on upstream deprecation headers (`Deprecation`, `Sunset`, vendor-specific headers) and `RejectedPermanent`/`UncertainTimeout` outcomes, and never log tokens, secrets, or raw PII.
 
 ---
 

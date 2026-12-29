@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OmniHub.E2E.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Host\OmniHub.Api\OmniHub.Api.csproj" Aliases="ApiHost" />
+    <ProjectReference Include="..\..\src\Host\OmniHub.EdgeProxy\OmniHub.EdgeProxy.csproj" Aliases="EdgeProxyHost" />
+    <ProjectReference Include="..\..\src\Host\OmniHub.ConnectorWorker\OmniHub.ConnectorWorker.csproj" Aliases="ConnectorWorkerHost" />
+    <ProjectReference Include="..\..\src\Platform\OmniHub.Platform.Abstractions\OmniHub.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Platform\OmniHub.Platform.Data\OmniHub.Platform.Data.csproj" />
+  </ItemGroup>
+</Project>

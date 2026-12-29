@@ -24,8 +24,10 @@ public static class FanCourierConnectorRegistration
         services.AddSingleton<FanCourierRateLimiter>();
         services.AddSingleton<FanCourierTokenCache>();
 
-        var readBuilder = services.AddHttpClient(ReadClientName);
-        var sideEffectBuilder = services.AddHttpClient(SideEffectClientName);
+        var readBuilder = services.AddHttpClient(ReadClientName)
+            .AddHttpMessageHandler(() => new DeprecationHeaderTelemetryHandler(FanCourierMapper.CarrierCode));
+        var sideEffectBuilder = services.AddHttpClient(SideEffectClientName)
+            .AddHttpMessageHandler(() => new DeprecationHeaderTelemetryHandler(FanCourierMapper.CarrierCode));
 
         if (primaryHandlerFactory is not null)
         {

@@ -6,8 +6,14 @@ using OmniHub.Connectors.Vendure;
 using OmniHub.ConnectorWorker;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Messaging;
+using OmniHub.Platform.Observability;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.AddOmniHubObservability(
+    "OmniHub.ConnectorWorker",
+    extraActivitySources: [ConnectorTelemetry.ActivitySourceName],
+    extraMeters: [ConnectorTelemetry.MeterName]);
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpClient<CoreApiClient>((sp, client) =>
@@ -176,3 +182,5 @@ app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
 });
 
 app.Run();
+
+public partial class Program;

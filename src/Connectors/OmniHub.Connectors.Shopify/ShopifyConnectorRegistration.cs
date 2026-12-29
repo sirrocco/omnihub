@@ -20,8 +20,10 @@ public static class ShopifyConnectorRegistration
         services.AddSingleton<ShopifyRateLimiter>();
         services.AddSingleton<ShopifyTokenCache>();
 
-        var readBuilder = services.AddHttpClient(ReadClientName);
-        var sideEffectBuilder = services.AddHttpClient(SideEffectClientName);
+        var readBuilder = services.AddHttpClient(ReadClientName)
+            .AddHttpMessageHandler(() => new DeprecationHeaderTelemetryHandler(ShopifyMapper.Channel));
+        var sideEffectBuilder = services.AddHttpClient(SideEffectClientName)
+            .AddHttpMessageHandler(() => new DeprecationHeaderTelemetryHandler(ShopifyMapper.Channel));
 
         if (primaryHandlerFactory is not null)
         {

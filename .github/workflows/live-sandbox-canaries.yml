@@ -1,0 +1,30 @@
+name: Nightly Live Sandbox Connector Canaries
+
+on:
+  schedule:
+    # Run daily at 04:00 UTC (06:00/07:00 EET) so API drift is caught before merchants start packing.
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  live-sandbox-canaries:
+    name: Live Sandbox Connector Canaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            11.0.x
+          dotnet-quality: preview
+
+      - name: Run LiveSandbox Canary Tests
+        env:
+          OMNIHUB_SANDBOX_SHOPIFY_URL: ${{ secrets.OMNIHUB_SANDBOX_SHOPIFY_URL }}
+          OMNIHUB_SANDBOX_SHOPIFY_TOKEN: ${{ secrets.OMNIHUB_SANDBOX_SHOPIFY_TOKEN }}
+          OMNIHUB_SANDBOX_FANCOURIER_CLIENT_ID: ${{ secrets.OMNIHUB_SANDBOX_FANCOURIER_CLIENT_ID }}
+          OMNIHUB_SANDBOX_FANCOURIER_USER: ${{ secrets.OMNIHUB_SANDBOX_FANCOURIER_USER }}
+          OMNIHUB_SANDBOX_FANCOURIER_PASSWORD: ${{ secrets.OMNIHUB_SANDBOX_FANCOURIER_PASSWORD }}
+        run: dotnet test OmniHub.slnx --configuration Release --filter "Category=LiveSandbox" --logger "console;verbosity=detailed"
