@@ -27,6 +27,7 @@ export class TenantSessionService {
   private readonly authenticatedSignal = signal<boolean>(false);
   private readonly bffCheckedSignal = signal<boolean>(false);
   private readonly bffAvailableSignal = signal<boolean>(false);
+  private readonly userIdSignal = signal<string>('');
   private readonly emailSignal = signal<string>('');
   private readonly displayNameSignal = signal<string>('');
   private readonly roleSignal = signal<string>('');
@@ -39,6 +40,7 @@ export class TenantSessionService {
   readonly cellId = this.cellIdSignal.asReadonly();
   readonly authenticated = this.authenticatedSignal.asReadonly();
   readonly bffAvailable = this.bffAvailableSignal.asReadonly();
+  readonly userId = this.userIdSignal.asReadonly();
   readonly email = this.emailSignal.asReadonly();
   readonly displayName = this.displayNameSignal.asReadonly();
   readonly role = this.roleSignal.asReadonly();
@@ -110,6 +112,7 @@ export class TenantSessionService {
     }
 
     this.authenticatedSignal.set(false);
+    this.userIdSignal.set('');
     this.emailSignal.set('');
     this.displayNameSignal.set('');
     this.roleSignal.set('');
@@ -123,6 +126,7 @@ export class TenantSessionService {
     if (resp.authenticated) {
       if (resp.tenantId) this.tenantIdSignal.set(resp.tenantId);
       if (resp.tenantSlug) this.slugSignal.set(resp.tenantSlug);
+      this.userIdSignal.set(resp.userId ?? '');
       this.emailSignal.set(resp.email ?? '');
       this.displayNameSignal.set(resp.displayName ?? resp.email ?? '');
       this.roleSignal.set(resp.role ?? '');
@@ -130,6 +134,7 @@ export class TenantSessionService {
       this.isPlatformAdminSignal.set(Boolean(resp.isPlatformAdmin));
       this.mustChangePasswordSignal.set(Boolean(resp.mustChangePassword));
     } else {
+      this.userIdSignal.set('');
       this.emailSignal.set('');
       this.displayNameSignal.set('');
       this.roleSignal.set('');

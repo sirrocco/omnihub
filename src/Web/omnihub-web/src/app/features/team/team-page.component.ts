@@ -2,6 +2,7 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
+import { TenantSessionService } from '../../core/tenant-session.service';
 
 interface TeamMemberDto {
   userId: string;
@@ -107,7 +108,12 @@ const ALL_PERMISSIONS = [
                   {{ m.isDisabled ? 'Disabled' : m.mustChangePassword ? 'Password Reset Pending' : 'Active' }}
                 </td>
                 <td class="actions">
-                  <button type="button" (click)="toggleDisabled(m)">
+                  <button
+                    type="button"
+                    [disabled]="!m.isDisabled && m.userId === session.userId()"
+                    [title]="!m.isDisabled && m.userId === session.userId() ? 'Cannot disable your own account' : ''"
+                    (click)="toggleDisabled(m)"
+                  >
                     {{ m.isDisabled ? 'Enable' : 'Disable' }}
                   </button>
                   <button type="button" (click)="revokeSessions(m)">Revoke Sessions</button>
@@ -130,6 +136,7 @@ const ALL_PERMISSIONS = [
     button { padding: 0.45rem 0.85rem; border: 1px solid #1d4ed8; border-radius: 6px; background: #1d4ed8; color: #fff; cursor: pointer; }
     .actions { display: flex; gap: 0.5rem; }
     .actions button { background: #fff; color: #1f2937; border-color: #9ca3af; }
+    .actions button:disabled { opacity: 0.45; cursor: not-allowed; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #e5e7eb; }
     .alert { padding: 0.75rem; border-radius: 6px; background: #eff6ff; color: #1e3a8a; }
@@ -137,6 +144,7 @@ const ALL_PERMISSIONS = [
 })
 export class TeamPageComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  protected readonly session = inject(TenantSessionService);
 
   protected readonly allPermissions = ALL_PERMISSIONS;
   protected readonly members = signal<TeamMemberDto[]>([]);

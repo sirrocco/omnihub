@@ -133,4 +133,56 @@ public sealed class IdentityAndRbacIntegrationTests(InventoryPostgresFixture fix
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             identity.ResetMemberPasswordAsync(new ResetMemberPasswordCommand(tenantB.TenantId, superAdmin.UserId, "AttackerPass!999")));
     }
+
+    [Fact]
+    public async Task Cannot_SelfDisable_Or_Remove_Last_Active_Workspace_Admin()
+    {
+        var (provider, _, _, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var directory = provider.GetRequiredService<ITenantDirectory>();
+        var identity = provider.GetRequiredService<IIdentityService>();
+
+        var slug = $"adm-{Guid.NewGuid():N}"[..14];
+        var tenant = await directory.CreateTenantAsync(new CreateTenantCommand(slug, "Admin Guard Shop"));
+
+        var admin1 = await identity.ProvisionMemberAsync(new ProvisionMemberCommand(
+            tenant.TenantId, $"admin1-{slug}@example.ro", "Admin 1", "Admin1Pass!2026", TenantRoles.Admin, MustChangePassword: false));
+
+        // 1. Self-disable is always rejected
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            identity.UpdateMemberAccessAsync(new UpdateMemberAccessCommand(
+                tenant.TenantId, admin1.UserId, TenantRoles.Admin, Disabled: true, ActorUserId: admin1.UserId)));
+
+        // 2. Demoting the sole active Admin is rejected (prevents workspace lockout)
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            identity.UpdateMemberAccessAsync(new UpdateMemberAccessCommand(
+                tenant.TenantId, admin1.UserId, TenantRoles.Operator, Disabled: false, ActorUserId: admin1.UserId)));
+
+        // 3. Concurrent write-skew test: two Admins attempt to disable each other simultaneously ->
+        //    exactly one succeeds and the other is rejected so at least one active Admin always remains.
+        var admin2 = await identity.ProvisionMemberAsync(new ProvisionMemberCommand(
+            tenant.TenantId, $"admin2-{slug}@example.ro", "Admin 2", "Admin2Pass!2026", TenantRoles.Admin, MustChangePassword: false));
+
+        var results = await Task.WhenAll(
+            TryDisableAsync(identity, tenant.TenantId, admin1.UserId, admin2.UserId),
+            TryDisableAsync(identity, tenant.TenantId, admin2.UserId, admin1.UserId));
+
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, results.Count(r => !r));
+    }
+
+    private static async Task<bool> TryDisableAsync(IIdentityService identity, TenantId tenantId, Guid targetUserId, Guid actorUserId)
+    {
+        try
+        {
+            var updated = await identity.UpdateMemberAccessAsync(new UpdateMemberAccessCommand(
+                tenantId, targetUserId, TenantRoles.Admin, Disabled: true, ActorUserId: actorUserId));
+            return updated?.IsDisabled == true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 }

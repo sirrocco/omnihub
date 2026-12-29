@@ -548,8 +548,39 @@ internal sealed class IdentityService(ITenantDbRouter dbRouter, TimeProvider tim
         var extraPerms = NormalizeExtraPermissions(command.ExtraPermissions);
         var now = timeProvider.GetUtcNow();
 
+        if (command.Disabled && command.ActorUserId == command.TargetUserId)
+        {
+            throw new ArgumentException("You cannot disable your own workspace membership.", nameof(command));
+        }
+
         await using var conn = await dbRouter.OpenControlPlaneConnectionAsync(ct).ConfigureAwait(false);
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        // DDIA Ch. 7 (Write-Skew Prevention): lock active Admin membership + user rows for this tenant
+        // so two concurrent Admins cannot simultaneously remove the last active workspace administrator,
+        // and globally disabled users never count as active admins.
+        if (command.Disabled || !string.Equals(normalizedRole, TenantRoles.Admin, StringComparison.Ordinal))
+        {
+            var activeAdminIds = (await conn.QueryAsync<Guid>(
+                """
+                SELECT m.user_id
+                FROM control_plane.tenant_memberships m
+                JOIN control_plane.users u ON u.user_id = m.user_id
+                WHERE m.tenant_id = @TenantId
+                  AND m.role = 'Admin'
+                  AND m.disabled_at IS NULL
+                  AND u.disabled_at IS NULL
+                ORDER BY m.user_id ASC
+                FOR UPDATE OF m, u;
+                """,
+                new { TenantId = command.TenantId.Value },
+                tx).ConfigureAwait(false)).ToArray();
+
+            if (activeAdminIds.Length == 1 && activeAdminIds[0] == command.TargetUserId)
+            {
+                throw new InvalidOperationException("Cannot disable or demote the last active workspace administrator.");
+            }
+        }
 
         var updated = await conn.ExecuteAsync(
             """

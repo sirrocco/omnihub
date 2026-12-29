@@ -1,30 +1,30 @@
-<div class="shell">
-  <aside class="sidebar">
-    <div class="brand">
-      <strong>OmniHub</strong>
-      <span class="tenant-pill">{{ session.workspaceHost() }}</span>
-    </div>
-    <nav aria-label="Main navigation">
-      <a routerLink="/orders" routerLinkActive="active">Orders (OMS)</a>
-      <a routerLink="/packing" routerLinkActive="active">Packing Station (WMS)</a>
-      <a routerLink="/inventory" routerLinkActive="active">Inventory &amp; Ledger</a>
-      <a routerLink="/catalog" routerLinkActive="active">Catalog &amp; Listings</a>
-      <a routerLink="/automations" routerLinkActive="active">Automations</a>
-      <a routerLink="/integrations" routerLinkActive="active">Integrations</a>
-      @if (session.hasPermission('users:manage')) {
-        <a routerLink="/team" routerLinkActive="active">Team &amp; Access</a>
-      }
-    </nav>
-    <div class="sidebar-footer">
-      @if (session.authenticated()) {
+<div class="shell" [class.no-sidebar]="!session.authenticated() || session.mustChangePassword()">
+  @if (session.authenticated() && !session.mustChangePassword()) {
+    <aside class="sidebar">
+      <div class="brand">
+        <strong>OmniHub</strong>
+        <span class="tenant-pill">{{ session.workspaceHost() }}</span>
+      </div>
+      <nav aria-label="Main navigation">
+        <a routerLink="/orders" routerLinkActive="active">Orders (OMS)</a>
+        <a routerLink="/packing" routerLinkActive="active">Packing Station (WMS)</a>
+        <a routerLink="/inventory" routerLinkActive="active">Inventory &amp; Ledger</a>
+        <a routerLink="/catalog" routerLinkActive="active">Catalog &amp; Listings</a>
+        <a routerLink="/automations" routerLinkActive="active">Automations</a>
+        <a routerLink="/integrations" routerLinkActive="active">Integrations</a>
+        @if (session.hasPermission('users:manage')) {
+          <a routerLink="/team" routerLinkActive="active">Team &amp; Access</a>
+        }
+      </nav>
+      <div class="sidebar-footer">
         <div>
           <small>{{ session.displayName() }} ({{ session.role() }})</small>
         </div>
         <button type="button" (click)="signOut()">Sign Out</button>
-      }
-      <small>Cell: <code>{{ session.cellId() }}</code></small>
-    </div>
-  </aside>
+        <small>Cell: <code>{{ session.cellId() }}</code></small>
+      </div>
+    </aside>
+  }
   <main class="content">
     <router-outlet />
   </main>
