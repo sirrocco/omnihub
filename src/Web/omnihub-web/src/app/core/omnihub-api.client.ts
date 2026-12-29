@@ -139,6 +139,56 @@ export interface ChannelFieldDescriptorDto {
   options?: string[] | null;
 }
 
+export interface ShipmentParcelDto {
+  parcelId: string;
+  sequenceNumber: number;
+  weightKg: number;
+  lengthCm?: number | null;
+  widthCm?: number | null;
+  heightCm?: number | null;
+  contents?: string | null;
+}
+
+export interface ShipmentDto {
+  shipmentId: string;
+  orderId: string;
+  carrierCode: string;
+  channelAccountId: string;
+  serviceCode: string;
+  status: string;
+  idempotencyKey: string;
+  trackingNumber?: string | null;
+  carrierRef?: string | null;
+  labelFormat: string;
+  labelPaperSize: string;
+  hasLabel: boolean;
+  weightKg: number;
+  cashOnDeliveryAmount: number;
+  currency: string;
+  pickupPointId?: string | null;
+  channelNotified: boolean;
+  safeErrorMessage?: string | null;
+  attemptCount: number;
+  createdAt: string;
+  updatedAt: string;
+  parcels: ShipmentParcelDto[];
+}
+
+export interface CreateShipmentRequest {
+  orderId: string;
+  carrierCode: string;
+  idempotencyKey: string;
+  channelAccountId?: string;
+  serviceCode?: string;
+  labelFormat?: string;
+  labelPaperSize?: string;
+  cashOnDeliveryAmount?: number;
+  currency?: string;
+  pickupPointId?: string;
+  notes?: string;
+  parcels?: Array<{ weightKg: number; contents?: string }>;
+}
+
 export interface ChannelDescriptorDto {
   channelId: string;
   displayName: string;
@@ -283,5 +333,24 @@ export class OmniHubApiClient {
     return this.http.delete<void>(
       `/api/integrations/accounts/${encodeURIComponent(channelId)}/${encodeURIComponent(accountId)}`
     );
+  }
+
+  listShipments(orderId?: string): Observable<ShipmentDto[]> {
+    const query = orderId ? `?orderId=${encodeURIComponent(orderId)}` : '';
+    return this.http.get<ShipmentDto[]>(`/api/shipments${query}`);
+  }
+
+  createShipment(body: CreateShipmentRequest): Observable<ShipmentDto> {
+    return this.http.post<ShipmentDto>('/api/shipments', body);
+  }
+
+  cancelShipment(shipmentId: string): Observable<ShipmentDto> {
+    return this.http.post<ShipmentDto>(`/api/shipments/${encodeURIComponent(shipmentId)}/cancel`, {});
+  }
+
+  downloadShipmentLabel(shipmentId: string): Observable<Blob> {
+    return this.http.get(`/api/shipments/${encodeURIComponent(shipmentId)}/label`, {
+      responseType: 'blob',
+    });
   }
 }

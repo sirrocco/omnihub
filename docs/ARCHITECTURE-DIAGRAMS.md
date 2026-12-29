@@ -22,6 +22,7 @@ flowchart LR
         CAT["Catalog.Module\n(SKUs, Bundles, Channel Listings)"]
         INV["Inventory.Module\n(Balances, Reservations,\nFIFO/FEFO Ledger, Outbox)"]
         ORD["Orders.Module\n(Intake, Picking, RMA)"]
+        SHP_MOD["Shipping.Module\n(Shipments, Parcels, Label Storage)"]
         INT["Integrations.Module\n(Channel Accounts, Encrypted Creds,\nSync Jobs)"]
         AUT["Automation.Module\n(IF/THEN Rules, Execution Log)"]
         INVG["Invoicing.Module\n(Tenant-Scoped Counters, Invoices)"]
@@ -32,12 +33,13 @@ flowchart LR
     Api --> ApiModules
 
     CP --> PGCP[("PostgreSQL 16\ncontrol_plane.*")]
-    CAT & INV & ORD & INT & AUT & INVG -->|"ITenantDbRouter (shared-1)\nNpgsql hidden in Platform.Data"| PGDP[("PostgreSQL 16\nData Plane + outbox_events")]
+    CAT & INV & ORD & SHP_MOD & INT & AUT & INVG -->|"ITenantDbRouter (shared-1)\nNpgsql hidden in Platform.Data"| PGDP[("PostgreSQL 16\nData Plane + outbox_events")]
 
     subgraph WorkerHost["OmniHub.ConnectorWorker (:5002 · Zero DB Access)"]
         WH["Webhook Receiver\n(/webhooks/{ch}/{tid}/{acct})"]
         SJW["SyncJobWorker\n(Polls every 2s)"]
         OSW["OutboxStockSyncWorker\n(Polls every 3s)"]
+        SDW["ShipmentDispatchWorker\n(Create / Reconcile / Cancel)"]
         COAL["StockSyncCoalescer\n(In-Memory Today)"]
     end
 
@@ -48,6 +50,7 @@ flowchart LR
     subgraph Connectors["Isolated Connectors (Connectors.Sdk)"]
         SHP["Shopify\n(REST + Webhooks)"]
         VND["Vendure\n(GraphQL + Webhooks)"]
+        FAN["FAN Courier\n(API v2 · Standard / COD / FANbox)"]
         SBX["Sandbox\n(Mock Marketplace + Carrier)"]
     end
 
@@ -73,11 +76,12 @@ Every bounded context is split into `*.Contracts` (public interfaces/DTOs) and `
 | **Catalog (PIM)** | `Catalog.Contracts` / `.Module` | Master SKUs, 1-level bundles, channel listing mappings & pack multipliers | `catalog_skus`, `catalog_bundle_components`, `catalog_channel_listings` |
 | **Inventory (WMS)** | `Inventory.Contracts` / `.Module` | ACID balances, reservations, FIFO/FEFO cost layers, immutable ledger, transactional outbox | `idempotency_keys`, `inventory_balances`, `inventory_reservations`, `inventory_cost_layers`, `inventory_ledger`, `outbox_events` |
 | **Orders (OMS)** | `Orders.Contracts` / `.Module` | Idempotent order intake, resolved leaf lines, pick commits, cancellations, returns (RMA) | `orders`, `order_lines`, `order_resolved_lines`, `order_pick_commits` |
+| **Shipping** | `Shipping.Contracts` / `.Module` | Multi-carrier shipments, parcel rows, idempotent label creation, timeout reconciliation state, tenant-isolated PDF/ZPL label storage, AWB cancellation | `shipments`, `shipment_parcels` |
 | **Integrations** | `Integrations.Contracts` / `.Module` | Channel account onboarding, encrypted secrets (DataProtection), listing/order sync job queue | `channel_accounts`, `integration_sync_jobs` |
 | **Automation** | `Automation.Contracts` / `.Module` | Custom order statuses, `IF/THEN` rules with loop guard (`hopCount < 5`), execution audit log | `automation_custom_statuses`, `automation_rules`, `automation_execution_log` |
 | **Invoicing** | `Invoicing.Contracts` / `.Module` | Gapless tenant-scoped invoice number counters and issued invoices | `invoicing_counters`, `invoicing_invoices` |
 | **Platform** | `Platform.Abstractions` / `.Data` / `.Messaging` | `TenantId`, `ITenantDbRouter` (hides `Npgsql` via `PrivateAssets="all"`), DbUp migrator, messaging primitives | — |
-| **Connectors** | `Connectors.Sdk`, `.Shopify`, `.Vendure`, `.Sandbox` | Canonical `IOrderProvider`, `IListingPublisher`, `IListingCatalogProvider`, `ICarrierGateway`, split Polly v8 pipelines | **None** |
+| **Connectors** | `Connectors.Sdk`, `.FanCourier`, `.Shopify`, `.Vendure`, `.Sandbox` | Canonical `IOrderProvider`, `IListingPublisher`, `IListingCatalogProvider`, `ICarrierGateway`, split Polly v8 pipelines | **None** |
 
 ---
 

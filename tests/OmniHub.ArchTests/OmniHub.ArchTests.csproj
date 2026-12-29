@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Host\OmniHub.Api\OmniHub.Api.csproj" />
     <ProjectReference Include="..\..\src\Host\OmniHub.ConnectorWorker\OmniHub.ConnectorWorker.csproj" />
+    <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.FanCourier\OmniHub.Connectors.FanCourier.csproj" />
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Sandbox\OmniHub.Connectors.Sandbox.csproj" />
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Shopify\OmniHub.Connectors.Shopify.csproj" />
     <ProjectReference Include="..\..\src\Connectors\OmniHub.Connectors.Vendure\OmniHub.Connectors.Vendure.csproj" />
@@ -35,5 +36,7 @@
     <ProjectReference Include="..\..\src\Modules\Invoicing\OmniHub.Invoicing.Module\OmniHub.Invoicing.Module.csproj" />
     <ProjectReference Include="..\..\src\Modules\Orders\OmniHub.Orders.Contracts\OmniHub.Orders.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Modules\Orders\OmniHub.Orders.Module\OmniHub.Orders.Module.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Shipping\OmniHub.Shipping.Contracts\OmniHub.Shipping.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Shipping\OmniHub.Shipping.Module\OmniHub.Shipping.Module.csproj" />
   </ItemGroup>
 </Project>

@@ -101,6 +101,17 @@ public abstract record ListingSyncOutcome
     public sealed record RejectedPermanent(ConnectorErrorCode Code, string SafeMessage) : ListingSyncOutcome;
 }
 
+public sealed record CanonicalSenderOverride(
+    string? Name = null,
+    string? ContactPerson = null,
+    string? Phone = null,
+    string? Email = null,
+    string? County = null,
+    string? City = null,
+    string? Street = null,
+    string? PostalCode = null,
+    string? Iban = null);
+
 public sealed record CanonicalShipmentRequest(
     TenantId TenantId,
     string ChannelAccountId,
@@ -112,7 +123,23 @@ public sealed record CanonicalShipmentRequest(
     string CountryCode,
     decimal WeightKg,
     string? ChannelId = null,
-    string? ExternalOrderId = null);
+    string? ExternalOrderId = null,
+    string? County = null,
+    string? RecipientPhone = null,
+    string? RecipientEmail = null,
+    string ServiceCode = "STANDARD",
+    LabelFormat RequestedLabelFormat = LabelFormat.Pdf,
+    string LabelPaperSize = "A6",
+    decimal CashOnDeliveryAmount = 0m,
+    string Currency = "RON",
+    string? PickupPointId = null,
+    int ParcelCount = 1,
+    decimal? LengthCm = null,
+    decimal? WidthCm = null,
+    decimal? HeightCm = null,
+    string? Contents = null,
+    string? Notes = null,
+    CanonicalSenderOverride? SenderOverride = null);
 
 public abstract record LabelCreationOutcome
 {
@@ -138,6 +165,16 @@ public abstract record LabelReconciliationOutcome
     public sealed record Found(LabelCreationOutcome.Created Label) : LabelReconciliationOutcome;
     public sealed record ConfirmedNotCreated : LabelReconciliationOutcome;
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelReconciliationOutcome;
+}
+
+public abstract record LabelCancellationOutcome
+{
+    public sealed record Cancelled(string TrackingNumber) : LabelCancellationOutcome;
+    public sealed record ShadowSimulated(string TrackingNumber, string Summary) : LabelCancellationOutcome;
+    public sealed record AlreadyPickedUp(string SafeMessage) : LabelCancellationOutcome;
+    public sealed record NotFound : LabelCancellationOutcome;
+    public sealed record RejectedPermanent(CarrierErrorCode Code, string SafeMessage) : LabelCancellationOutcome;
+    public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelCancellationOutcome;
 }
 
 public interface IOrderProvider
@@ -224,4 +261,14 @@ public interface ICarrierGateway
         string channelAccountId,
         string idempotencyKey,
         CancellationToken ct = default);
+
+    Task<LabelCancellationOutcome> CancelLabelAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        string trackingNumber,
+        CancellationToken ct = default) =>
+        Task.FromResult<LabelCancellationOutcome>(
+            new LabelCancellationOutcome.RejectedPermanent(
+                CarrierErrorCode.ValidationFailed,
+                $"Carrier '{CarrierCode}' does not support automated label cancellation."));
 }

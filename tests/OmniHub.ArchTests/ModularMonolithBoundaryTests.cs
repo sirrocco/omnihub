@@ -4,6 +4,7 @@ using OmniHub.Automation.Contracts;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Contracts;
 using OmniHub.Catalog.Module;
+using OmniHub.Connectors.FanCourier;
 using OmniHub.Connectors.Sandbox;
 using OmniHub.Connectors.Shopify;
 using OmniHub.Connectors.Vendure;
@@ -17,6 +18,8 @@ using OmniHub.Invoicing.Contracts;
 using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Contracts;
 using OmniHub.Orders.Module;
+using OmniHub.Shipping.Contracts;
+using OmniHub.Shipping.Module;
 using Xunit;
 
 namespace OmniHub.ArchTests;
@@ -34,6 +37,7 @@ public sealed class ModularMonolithBoundaryTests
         typeof(IInventoryLedger).Assembly,
         typeof(IInvoicingService).Assembly,
         typeof(IOrderIntake).Assembly,
+        typeof(IShippingService).Assembly,
     ];
 
     private static readonly Assembly[] DataPlaneModules =
@@ -44,10 +48,12 @@ public sealed class ModularMonolithBoundaryTests
         typeof(InventoryModule).Assembly,
         typeof(InvoicingModule).Assembly,
         typeof(OrdersModule).Assembly,
+        typeof(ShippingModule).Assembly,
     ];
 
     private static readonly Assembly[] ConnectorAssemblies =
     [
+        typeof(FanCourierConnectorRegistration).Assembly,
         typeof(SandboxConnectorRegistration).Assembly,
         typeof(ShopifyConnectorRegistration).Assembly,
         typeof(VendureConnectorRegistration).Assembly,

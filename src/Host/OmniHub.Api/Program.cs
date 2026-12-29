@@ -12,6 +12,7 @@ using OmniHub.Integrations.Module;
 using OmniHub.Inventory.Module;
 using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Module;
+using OmniHub.Shipping.Module;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Data;
 using OmniHub.Platform.Messaging;
@@ -63,6 +64,7 @@ builder.Services
     .AddIntegrationsModule()
     .AddInventoryModule()
     .AddOrdersModule()
+    .AddShippingModule()
     .AddAutomationModule()
     .AddInvoicingModule();
 
@@ -187,6 +189,7 @@ app.MapCatalogEndpoints();
 app.MapIntegrationsEndpoints();
 app.MapInventoryEndpoints();
 app.MapOrdersEndpoints();
+app.MapShippingEndpoints();
 app.MapAutomationEndpoints();
 app.MapInvoicingEndpoints();
 app.MapInternalWorkerEndpoints();

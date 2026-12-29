@@ -63,6 +63,48 @@ internal sealed class PostgresChannelAccountStore(
                 new("webhookSecret", "Webhook HMAC Secret", "secret", Required: false,
                     Placeholder: "vendure-webhook-secret"),
             ]),
+        new(
+            "fancourier",
+            "FAN Courier (Romania)",
+            "Courier",
+            SupportsListingSync: false,
+            ConfigFields:
+            [
+                new("baseUrl", "API Base URL", "url", Required: true,
+                    Placeholder: "https://api.fancourier.ro",
+                    HelpText: "FAN Courier SelfAWB API v2 endpoint."),
+                new("clientId", "Client ID", "number", Required: true,
+                    Placeholder: "e.g. 7032158",
+                    HelpText: "Your FAN Courier contract Client ID."),
+                new("username", "API Username", "text", Required: true,
+                    Placeholder: "selfawb_user"),
+                new("password", "API Password", "secret", Required: true,
+                    Placeholder: "••••••••"),
+                new("senderName", "Default Sender / Company", "text", Required: false,
+                    Placeholder: "Acme Warehouse SRL"),
+                new("senderPhone", "Default Sender Phone", "text", Required: false,
+                    Placeholder: "0722000000"),
+                new("senderCounty", "Default Sender County (Județ)", "text", Required: false,
+                    Placeholder: "Bucuresti"),
+                new("senderCity", "Default Sender Locality", "text", Required: false,
+                    Placeholder: "Bucuresti"),
+                new("senderStreet", "Default Sender Street", "text", Required: false,
+                    Placeholder: "Str. Exemplu 10"),
+                new("iban", "Cont Colector (COD) IBAN", "secret", Required: false,
+                    Placeholder: "RO49AAAA1B31007593840000",
+                    HelpText: "Required when shipping Cash on Delivery (Cont Colector / FANbox Cont Colector)."),
+            ]),
+        new(
+            "sandbox",
+            "Sandbox Carrier (Local Test)",
+            "Courier",
+            SupportsListingSync: false,
+            ConfigFields:
+            [
+                new("baseUrl", "Sandbox Base URL", "url", Required: false,
+                    Placeholder: "https://sandbox.omnihub.local",
+                    HelpText: "Simulated carrier for local testing & Shadow Mode."),
+            ]),
     ];
 
     public IReadOnlyList<ChannelDescriptorDto> ListChannelDescriptors() => BuiltInChannels;

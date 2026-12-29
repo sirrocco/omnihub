@@ -5,6 +5,7 @@ using OmniHub.Integrations.Contracts;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Orders.Contracts;
 using OmniHub.Platform.Abstractions;
+using OmniHub.Shipping.Contracts;
 
 namespace OmniHub.Api;
 
@@ -188,6 +189,150 @@ internal static class InternalWorkerEndpoints
             return TypedResults.Ok(new RetryChannelOrdersResponse(retried, allocated));
         });
 
+        // ---------------------------------------------------------------------
+        // Shipping Label Dispatch, Timeout Reconciliation & Cancellation
+        // ---------------------------------------------------------------------
+        group.MapPost("/shipments/claim", async (
+            ClaimSyncJobRequest req,
+            IShipmentWorkerStore shipments,
+            CancellationToken ct) =>
+        {
+            var cellId = string.IsNullOrWhiteSpace(req.CellId) ? "shared-1" : req.CellId.Trim();
+            var claimed = await shipments.ClaimNextPendingShipmentAsync(cellId, ct).ConfigureAwait(false);
+            return claimed is null ? Results.NoContent() : Results.Ok(claimed);
+        });
+
+        group.MapPost("/shipments/claim-reconcile", async (
+            ClaimSyncJobRequest req,
+            IShipmentWorkerStore shipments,
+            CancellationToken ct) =>
+        {
+            var cellId = string.IsNullOrWhiteSpace(req.CellId) ? "shared-1" : req.CellId.Trim();
+            var claimed = await shipments.ClaimNextReconciliationShipmentAsync(cellId, ct).ConfigureAwait(false);
+            return claimed is null ? Results.NoContent() : Results.Ok(claimed);
+        });
+
+        group.MapPost("/shipments/claim-cancel", async (
+            ClaimSyncJobRequest req,
+            IShipmentWorkerStore shipments,
+            CancellationToken ct) =>
+        {
+            var cellId = string.IsNullOrWhiteSpace(req.CellId) ? "shared-1" : req.CellId.Trim();
+            var claimed = await shipments.ClaimNextCancellationShipmentAsync(cellId, ct).ConfigureAwait(false);
+            return claimed is null ? Results.NoContent() : Results.Ok(claimed);
+        });
+
+        group.MapPost("/shipments/{tenantId:guid}/{shipmentId:guid}/complete", async (
+            Guid tenantId,
+            Guid shipmentId,
+            CompleteShipmentBody body,
+            IShipmentWorkerStore shipments,
+            IHubContext<OperationsHub> hubContext,
+            CancellationToken ct) =>
+        {
+            var tid = new TenantId(tenantId);
+            byte[]? labelBytes = string.IsNullOrWhiteSpace(body.LabelPayloadBase64)
+                ? null
+                : Convert.FromBase64String(body.LabelPayloadBase64);
+
+            var updated = await shipments.CompleteShipmentAsync(
+                new CompleteShipmentCommand(
+                    tid,
+                    shipmentId,
+                    body.TrackingNumber,
+                    body.CarrierRef,
+                    body.LabelFormat,
+                    labelBytes,
+                    body.ChannelNotified,
+                    body.IsShadowSimulated), ct).ConfigureAwait(false);
+
+            if (updated is null)
+            {
+                return Results.NotFound();
+            }
+
+            await hubContext.Clients.Group($"tenant:{tid}").SendAsync("ShipmentUpdated", updated, ct).ConfigureAwait(false);
+            return Results.Ok(updated);
+        });
+
+        group.MapPost("/shipments/{tenantId:guid}/{shipmentId:guid}/reconciling", async (
+            Guid tenantId,
+            Guid shipmentId,
+            ShipmentFailureBody body,
+            IShipmentWorkerStore shipments,
+            IHubContext<OperationsHub> hubContext,
+            CancellationToken ct) =>
+        {
+            var tid = new TenantId(tenantId);
+            var updated = await shipments.MarkReconcilingAsync(tid, shipmentId, body.Reason, ct).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return Results.NotFound();
+            }
+
+            await hubContext.Clients.Group($"tenant:{tid}").SendAsync("ShipmentUpdated", updated, ct).ConfigureAwait(false);
+            return Results.Ok(updated);
+        });
+
+        group.MapPost("/shipments/{tenantId:guid}/{shipmentId:guid}/retry", async (
+            Guid tenantId,
+            Guid shipmentId,
+            ShipmentRetryBody body,
+            IShipmentWorkerStore shipments,
+            IHubContext<OperationsHub> hubContext,
+            CancellationToken ct) =>
+        {
+            var tid = new TenantId(tenantId);
+            var delay = TimeSpan.FromSeconds(Math.Clamp(body.RetryAfterSeconds ?? 15, 2, 300));
+            var updated = await shipments.MarkRetryScheduledAsync(tid, shipmentId, delay, body.Reason, ct).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return Results.NotFound();
+            }
+
+            await hubContext.Clients.Group($"tenant:{tid}").SendAsync("ShipmentUpdated", updated, ct).ConfigureAwait(false);
+            return Results.Ok(updated);
+        });
+
+        group.MapPost("/shipments/{tenantId:guid}/{shipmentId:guid}/fail", async (
+            Guid tenantId,
+            Guid shipmentId,
+            ShipmentFailureBody body,
+            IShipmentWorkerStore shipments,
+            IHubContext<OperationsHub> hubContext,
+            CancellationToken ct) =>
+        {
+            var tid = new TenantId(tenantId);
+            var updated = await shipments.MarkFailedPermanentAsync(tid, shipmentId, body.Reason, ct).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return Results.NotFound();
+            }
+
+            await hubContext.Clients.Group($"tenant:{tid}").SendAsync("ShipmentUpdated", updated, ct).ConfigureAwait(false);
+            return Results.Ok(updated);
+        });
+
+        group.MapPost("/shipments/{tenantId:guid}/{shipmentId:guid}/cancel-complete", async (
+            Guid tenantId,
+            Guid shipmentId,
+            CompleteShipmentCancellationBody body,
+            IShipmentWorkerStore shipments,
+            IHubContext<OperationsHub> hubContext,
+            CancellationToken ct) =>
+        {
+            var tid = new TenantId(tenantId);
+            var updated = await shipments.CompleteCancellationAsync(tid, shipmentId, body.Cancelled, body.SafeErrorMessage, ct)
+                .ConfigureAwait(false);
+            if (updated is null)
+            {
+                return Results.NotFound();
+            }
+
+            await hubContext.Clients.Group($"tenant:{tid}").SendAsync("ShipmentUpdated", updated, ct).ConfigureAwait(false);
+            return Results.Ok(updated);
+        });
+
         return endpoints;
     }
 
@@ -231,4 +376,18 @@ internal static class InternalWorkerEndpoints
         bool IncludeBackordered);
 
     private sealed record RetryChannelOrdersResponse(int RetriedOrdersCount, int AllocatedOrdersCount);
+
+    private sealed record CompleteShipmentBody(
+        string TrackingNumber,
+        string CarrierRef,
+        string LabelFormat,
+        string? LabelPayloadBase64,
+        bool ChannelNotified,
+        bool IsShadowSimulated = false);
+
+    private sealed record ShipmentFailureBody(string Reason);
+
+    private sealed record ShipmentRetryBody(int? RetryAfterSeconds, string Reason);
+
+    private sealed record CompleteShipmentCancellationBody(bool Cancelled, string? SafeErrorMessage);
 }

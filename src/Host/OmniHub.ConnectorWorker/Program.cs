@@ -1,3 +1,4 @@
+using OmniHub.Connectors.FanCourier;
 using OmniHub.Connectors.Sandbox;
 using OmniHub.Connectors.Sdk;
 using OmniHub.Connectors.Shopify;
@@ -28,12 +29,14 @@ builder.Services.AddSingleton<ITenantExecutionModeResolver>(sp => sp.GetRequired
 builder.Services
     .AddPlatformMessaging()
     .AddSandboxConnector(builder.Configuration)
+    .AddFanCourierConnector(builder.Configuration)
     .AddShopifyConnector(builder.Configuration)
     .AddVendureConnector(builder.Configuration);
 
 builder.Services.AddSingleton<StockSyncCoalescer>();
 builder.Services.AddHostedService<SyncJobWorker>();
 builder.Services.AddHostedService<OutboxStockSyncWorker>();
+builder.Services.AddHostedService<ShipmentDispatchWorker>();
 
 var app = builder.Build();
 

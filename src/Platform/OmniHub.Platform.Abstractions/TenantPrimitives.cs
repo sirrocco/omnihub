@@ -53,3 +53,18 @@ public interface ITenantStorageRouter
     string GetTenantPrefix(TenantId tenantId);
     string GetObjectKey(TenantId tenantId, string relativePath);
 }
+
+public interface ITenantObjectStorage
+{
+    Task<string> SaveAsync(
+        TenantId tenantId,
+        string relativePath,
+        ReadOnlyMemory<byte> payload,
+        string contentType,
+        CancellationToken ct = default);
+
+    Task<byte[]?> ReadAsync(
+        TenantId tenantId,
+        string objectKey,
+        CancellationToken ct = default);
+}

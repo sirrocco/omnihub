@@ -494,7 +494,7 @@
           id: "api",
           title: "2. OmniHub.Api — Modular Monolith Core (:5001 · ADR-001)",
           note: "Single ACID consistency boundary; modules only reference sibling *.Contracts",
-          nodes: ["api-host", "controlplane", "catalog", "inventory", "orders", "integrations", "automation", "invoicing"]
+          nodes: ["api-host", "controlplane", "catalog", "inventory", "orders", "shipping", "integrations", "automation", "invoicing"]
         },
         {
           id: "platform",
@@ -506,7 +506,7 @@
           id: "worker",
           title: "4. OmniHub.ConnectorWorker (:5002) & Isolated Connectors (Zero DB Access · ADR-003)",
           note: "Communicates with OmniHub.Api strictly via /internal/worker/* HTTPS + X-OmniHub-Worker-Key",
-          nodes: ["worker-host", "coalescer", "connectors-sdk", "conn-shopify", "conn-vendure", "conn-sandbox"]
+          nodes: ["worker-host", "coalescer", "connectors-sdk", "conn-fancourier", "conn-shopify", "conn-vendure", "conn-sandbox"]
         },
         {
           id: "infra",
@@ -636,6 +636,23 @@
           ],
           tables: ["orders", "order_lines", "order_resolved_lines", "order_pick_commits"]
         },
+        "shipping": {
+          name: "Shipping.Module",
+          status: "live",
+          port: "public.*",
+          summary: "Multi-carrier shipment orchestration, parcel records, idempotent label creation, timeout reconciliation state, tenant-isolated PDF/ZPL storage, and AWB cancellation.",
+          projects: ["OmniHub.Shipping.Contracts", "OmniHub.Shipping.Module"],
+          responsibilities: [
+            "Creates PENDING shipments from RESERVED/PACKED/SHIPPED orders (1:N shipments per order, idempotent by idempotency_key).",
+            "Stores PDF/ZPL label bytes via ITenantObjectStorage under tenants/{tenant_id}/labels/ with zero-IDOR download endpoint.",
+            "Coordinates with Orders.Contracts (AttachShipmentAsync) and exposes worker claim/reconcile/cancel state machine."
+          ],
+          invariants: [
+            "Never makes outbound carrier HTTP calls inside OmniHub.Api.",
+            "Every table (shipments, shipment_parcels) has direct tenant_id UUID NOT NULL."
+          ],
+          tables: ["shipments", "shipment_parcels"]
+        },
         "integrations": {
           name: "Integrations.Module",
           status: "live",
@@ -758,6 +775,20 @@
           invariants: ["Zero vendor leakage into core modules (enforced by OmniHub.ArchTests)."],
           tables: []
         },
+        "conn-fancourier": {
+          name: "Connectors.FanCourier",
+          status: "live",
+          port: "API v2 (Romania)",
+          summary: "FAN Courier SelfAWB API v2 carrier connector supporting Standard, Cont Colector (COD), FANbox/PUDO lockers, PDF (A6/A4) & ZPL labels, reconciliation, and cancellation.",
+          projects: ["src/Connectors/OmniHub.Connectors.FanCourier"],
+          responsibilities: [
+            "SideEffect pipeline (0 retries): POST /intern-awb & DELETE /intern-awb.",
+            "Read pipeline (3 retries + jitter): POST /login token cache, GET /awb/label, and GET /reports/awb reconciliation by [OH:{idempotencyKey}] tag.",
+            "Per-tenant FanCourierRateLimiter and OutboundUrlValidator SSRF checks."
+          ],
+          invariants: ["Zero duplicate POST attempts on network timeout; returns UncertainTimeout for reconciliation."],
+          tables: []
+        },
         "conn-shopify": {
           name: "Connectors.Shopify",
           status: "live",
@@ -867,6 +898,9 @@
         { from: "api-host", to: "catalog", label: "Catalog Minimal APIs & internal listing import" },
         { from: "api-host", to: "inventory", label: "Inventory Minimal APIs & outbox relay endpoints" },
         { from: "api-host", to: "orders", label: "Orders & Packing Station APIs" },
+        { from: "api-host", to: "shipping", label: "Shipments, Label Download & AWB Cancellation APIs" },
+        { from: "shipping", to: "orders", label: "GetOrderAsync & AttachShipmentAsync (via Orders.Contracts)" },
+        { from: "shipping", to: "platform-data", label: "ITenantDbRouter (shared-1) & ITenantObjectStorage" },
         { from: "api-host", to: "integrations", label: "Channel onboarding & sync job claim/progress" },
         { from: "api-host", to: "automation", label: "Automation rules & execution logs" },
         { from: "api-host", to: "invoicing", label: "Tenant-scoped invoice issuance" },
@@ -885,6 +919,7 @@
         { from: "worker-host", to: "coalescer", label: "Debounces StockChanged bursts per listing" },
         { from: "coalescer", to: "valkey", label: "PLANNED (ADR-004): Distributed coalescing & rate-limit state" },
         { from: "worker-host", to: "connectors-sdk", label: "Calls IOrderProvider / IListingPublisher / ICarrierGateway" },
+        { from: "connectors-sdk", to: "conn-fancourier", label: "FAN Courier API v2 (Standard, COD, FANbox, PDF/ZPL)" },
         { from: "connectors-sdk", to: "conn-shopify", label: "Shopify REST + Webhooks adapter" },
         { from: "connectors-sdk", to: "conn-vendure", label: "Vendure GraphQL + Webhooks adapter" },
         { from: "connectors-sdk", to: "conn-sandbox", label: "Sandbox Marketplace + Carrier adapter" },
@@ -1014,7 +1049,7 @@
             {
               title: "Step 1 — SideEffect Call (Zero Automatic Retries)",
               desc: "Packing Station requests a carrier label with an idempotencyKey. ICarrierGateway calls the carrier through the SideEffect pipeline (0 retries, 15s timeout, circuit breaker) so billable labels never double-fire.",
-              nodes: ["web", "api-host", "worker-host", "connectors-sdk", "conn-sandbox"]
+              nodes: ["web", "api-host", "shipping", "worker-host", "connectors-sdk", "conn-fancourier", "conn-sandbox"]
             },
             {
               title: "Step 2 — UncertainTimeout Locks UI",
@@ -1047,6 +1082,8 @@
         { table: "order_lines", schema: "public", module: "Orders.Module", purpose: "Raw channel order lines (persisted even when UNMAPPED)" },
         { table: "order_resolved_lines", schema: "public", module: "Orders.Module", purpose: "Expanded leaf SKU lines after bundle & pack-multiplier resolution" },
         { table: "order_pick_commits", schema: "public", module: "Orders.Module", purpose: "Warehouse picking commits tied to FIFO/FEFO stock deductions" },
+        { table: "shipments", schema: "public", module: "Shipping.Module", purpose: "Multi-carrier shipments, AWB/tracking, COD, FANbox pickup point, reconciliation state, label storage key" },
+        { table: "shipment_parcels", schema: "public", module: "Shipping.Module", purpose: "Child parcel rows (weight, dimensions, contents) per shipment" },
         { table: "channel_accounts", schema: "public", module: "Integrations.Module", purpose: "Connected Shopify/Vendure/Sandbox stores with encrypted credentials" },
         { table: "integration_sync_jobs", schema: "public", module: "Integrations.Module", purpose: "Queued LISTING_SYNC & ORDER_SYNC jobs claimed by SyncJobWorker" },
         { table: "automation_custom_statuses", schema: "public", module: "Automation.Module", purpose: "Tenant-defined custom order statuses" },

@@ -23,5 +23,6 @@
     <ProjectReference Include="..\..\Modules\Inventory\OmniHub.Inventory.Module\OmniHub.Inventory.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Invoicing\OmniHub.Invoicing.Module\OmniHub.Invoicing.Module.csproj" />
     <ProjectReference Include="..\..\Modules\Orders\OmniHub.Orders.Module\OmniHub.Orders.Module.csproj" />
+    <ProjectReference Include="..\..\Modules\Shipping\OmniHub.Shipping.Module\OmniHub.Shipping.Module.csproj" />
   </ItemGroup>
 </Project>

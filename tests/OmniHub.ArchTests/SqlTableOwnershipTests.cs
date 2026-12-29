@@ -44,6 +44,11 @@ public sealed partial class SqlTableOwnershipTests
                 "order_lines",
                 "order_resolved_lines",
             ],
+            ["Shipping"] =
+            [
+                "shipments",
+                "shipment_parcels",
+            ],
         };
 
     [Fact]
@@ -79,7 +84,7 @@ public sealed partial class SqlTableOwnershipTests
                     foreach (var token in ownedTokens)
                     {
                         var pattern = token.EndsWith('.')
-                            ? $@"\b{Regex.Escape(token)}"
+                            ? $@"(?<!OmniHub\.)\b{Regex.Escape(token)}"
                             : $@"\b{Regex.Escape(token)}\b";
 
                         if (Regex.IsMatch(content, pattern, RegexOptions.IgnoreCase))

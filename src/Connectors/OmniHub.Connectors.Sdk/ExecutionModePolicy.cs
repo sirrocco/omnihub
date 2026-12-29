@@ -120,4 +120,20 @@ public sealed class ExecutionModeCarrierGateway(
 
         return await inner.ReconcileLabelAsync(tenantId, channelAccountId, idempotencyKey, ct).ConfigureAwait(false);
     }
+
+    public async Task<LabelCancellationOutcome> CancelLabelAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        string trackingNumber,
+        CancellationToken ct = default)
+    {
+        if (await modeResolver.GetExecutionModeAsync(tenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
+        {
+            var summary = $"Simulated cancellation of tracking '{trackingNumber}' via {inner.CarrierCode} (no carrier call made)";
+            onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.CarrierCode, "CancelLabel", trackingNumber, summary));
+            return new LabelCancellationOutcome.ShadowSimulated(trackingNumber, summary);
+        }
+
+        return await inner.CancelLabelAsync(tenantId, channelAccountId, trackingNumber, ct).ConfigureAwait(false);
+    }
 }

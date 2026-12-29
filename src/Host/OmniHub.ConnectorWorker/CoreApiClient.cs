@@ -6,6 +6,7 @@ using OmniHub.Integrations.Contracts;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Orders.Contracts;
 using OmniHub.Platform.Abstractions;
+using OmniHub.Shipping.Contracts;
 
 namespace OmniHub.ConnectorWorker;
 
@@ -174,6 +175,89 @@ internal sealed class CoreApiClient(HttpClient httpClient)
         using var resp = await httpClient.PostAsJsonAsync(
             "/internal/worker/outbox/ack",
             new { CellId = cellId, SeqIds = seqIds },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task<ClaimedShipmentDto?> ClaimNextPendingShipmentAsync(string cellId, CancellationToken ct) =>
+        await PostClaimAsync("/internal/worker/shipments/claim", cellId, ct).ConfigureAwait(false);
+
+    public async Task<ClaimedShipmentDto?> ClaimNextReconciliationShipmentAsync(string cellId, CancellationToken ct) =>
+        await PostClaimAsync("/internal/worker/shipments/claim-reconcile", cellId, ct).ConfigureAwait(false);
+
+    public async Task<ClaimedShipmentDto?> ClaimNextCancellationShipmentAsync(string cellId, CancellationToken ct) =>
+        await PostClaimAsync("/internal/worker/shipments/claim-cancel", cellId, ct).ConfigureAwait(false);
+
+    private async Task<ClaimedShipmentDto?> PostClaimAsync(string path, string cellId, CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(path, new { CellId = cellId }, ct).ConfigureAwait(false);
+        if (resp.StatusCode == System.Net.HttpStatusCode.NoContent)
+        {
+            return null;
+        }
+
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadFromJsonAsync<ClaimedShipmentDto>(ct).ConfigureAwait(false);
+    }
+
+    public async Task CompleteShipmentAsync(
+        TenantId tenantId,
+        Guid shipmentId,
+        string trackingNumber,
+        string carrierRef,
+        string labelFormat,
+        byte[]? labelBytes,
+        bool channelNotified,
+        bool isShadowSimulated,
+        CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            $"/internal/worker/shipments/{tenantId.Value:D}/{shipmentId:D}/complete",
+            new
+            {
+                TrackingNumber = trackingNumber,
+                CarrierRef = carrierRef,
+                LabelFormat = labelFormat,
+                LabelPayloadBase64 = labelBytes is { Length: > 0 } ? Convert.ToBase64String(labelBytes) : null,
+                ChannelNotified = channelNotified,
+                IsShadowSimulated = isShadowSimulated,
+            },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task MarkShipmentReconcilingAsync(TenantId tenantId, Guid shipmentId, string reason, CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            $"/internal/worker/shipments/{tenantId.Value:D}/{shipmentId:D}/reconciling",
+            new { Reason = reason },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task MarkShipmentRetryAsync(TenantId tenantId, Guid shipmentId, TimeSpan? retryAfter, string reason, CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            $"/internal/worker/shipments/{tenantId.Value:D}/{shipmentId:D}/retry",
+            new { RetryAfterSeconds = retryAfter.HasValue ? (int)Math.Ceiling(retryAfter.Value.TotalSeconds) : (int?)null, Reason = reason },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task MarkShipmentFailedAsync(TenantId tenantId, Guid shipmentId, string reason, CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            $"/internal/worker/shipments/{tenantId.Value:D}/{shipmentId:D}/fail",
+            new { Reason = reason },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task CompleteShipmentCancellationAsync(TenantId tenantId, Guid shipmentId, bool cancelled, string? safeErrorMessage, CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            $"/internal/worker/shipments/{tenantId.Value:D}/{shipmentId:D}/cancel-complete",
+            new { Cancelled = cancelled, SafeErrorMessage = safeErrorMessage },
             ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
     }

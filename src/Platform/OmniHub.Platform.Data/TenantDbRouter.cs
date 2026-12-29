@@ -33,6 +33,85 @@ internal sealed class DefaultTenantStorageRouter : ITenantStorageRouter
         $"{GetTenantPrefix(tenantId)}{relativePath.TrimStart('/')}";
 }
 
+internal sealed class LocalFileTenantObjectStorage(
+    ITenantStorageRouter storageRouter,
+    IConfiguration configuration) : ITenantObjectStorage
+{
+    private string RootDirectory =>
+        Path.GetFullPath(configuration["Storage:LocalRootPath"] ?? Path.Combine(AppContext.BaseDirectory, ".storage"));
+
+    public async Task<string> SaveAsync(
+        TenantId tenantId,
+        string relativePath,
+        ReadOnlyMemory<byte> payload,
+        string contentType,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new UnauthorizedAccessException("TenantId is required for object storage.");
+        }
+
+        var objectKey = storageRouter.GetObjectKey(tenantId, SanitizeRelativePath(relativePath));
+        var fullPath = ResolveSafePath(tenantId, objectKey);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        await File.WriteAllBytesAsync(fullPath, payload.ToArray(), ct).ConfigureAwait(false);
+        return objectKey;
+    }
+
+    public async Task<byte[]?> ReadAsync(
+        TenantId tenantId,
+        string objectKey,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty || string.IsNullOrWhiteSpace(objectKey))
+        {
+            return null;
+        }
+
+        var fullPath = ResolveSafePath(tenantId, objectKey);
+        if (!File.Exists(fullPath))
+        {
+            return null;
+        }
+
+        return await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
+    }
+
+    private string ResolveSafePath(TenantId tenantId, string objectKey)
+    {
+        var expectedPrefix = storageRouter.GetTenantPrefix(tenantId);
+        if (!objectKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
+        {
+            throw new UnauthorizedAccessException("Cross-tenant storage access denied.");
+        }
+
+        var tenantRoot = Path.GetFullPath(Path.Combine(RootDirectory, expectedPrefix));
+        var candidate = Path.GetFullPath(Path.Combine(RootDirectory, objectKey));
+        if (!candidate.StartsWith(tenantRoot, StringComparison.Ordinal))
+        {
+            throw new UnauthorizedAccessException("Path traversal detected in storage key.");
+        }
+
+        return candidate;
+    }
+
+    private static string SanitizeRelativePath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Invalid relative storage path.", nameof(relativePath));
+        }
+
+        return relativePath.Replace('\\', '/').TrimStart('/');
+    }
+}
+
 internal sealed class TenantDbTransaction(NpgsqlConnection connection, NpgsqlTransaction transaction)
     : ITenantDbTransaction
 {
@@ -170,6 +249,7 @@ public static class PlatformDataRegistration
         services.Configure<PlatformDataOptions>(configuration.GetSection(PlatformDataOptions.SectionName));
         services.AddSingleton<ITenantCellResolver, StaticSingleCellResolver>();
         services.AddSingleton<ITenantStorageRouter, DefaultTenantStorageRouter>();
+        services.AddSingleton<ITenantObjectStorage, LocalFileTenantObjectStorage>();
         services.AddSingleton<ITenantDbRouter, TenantDbRouter>();
         services.AddSingleton<IDatabaseMigrator, DbUpDatabaseMigrator>();
         return services;

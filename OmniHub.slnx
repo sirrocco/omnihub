@@ -19,9 +19,12 @@
     <Project Path="src/Modules/Invoicing/OmniHub.Invoicing.Module/OmniHub.Invoicing.Module.csproj" />
     <Project Path="src/Modules/Orders/OmniHub.Orders.Contracts/OmniHub.Orders.Contracts.csproj" />
     <Project Path="src/Modules/Orders/OmniHub.Orders.Module/OmniHub.Orders.Module.csproj" />
+    <Project Path="src/Modules/Shipping/OmniHub.Shipping.Contracts/OmniHub.Shipping.Contracts.csproj" />
+    <Project Path="src/Modules/Shipping/OmniHub.Shipping.Module/OmniHub.Shipping.Module.csproj" />
   </Folder>
   <Folder Name="/src/Connectors/">
     <Project Path="src/Connectors/OmniHub.Connectors.Sdk/OmniHub.Connectors.Sdk.csproj" />
+    <Project Path="src/Connectors/OmniHub.Connectors.FanCourier/OmniHub.Connectors.FanCourier.csproj" />
     <Project Path="src/Connectors/OmniHub.Connectors.Sandbox/OmniHub.Connectors.Sandbox.csproj" />
     <Project Path="src/Connectors/OmniHub.Connectors.Shopify/OmniHub.Connectors.Shopify.csproj" />
     <Project Path="src/Connectors/OmniHub.Connectors.Vendure/OmniHub.Connectors.Vendure.csproj" />
@@ -33,6 +36,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OmniHub.ArchTests/OmniHub.ArchTests.csproj" />
+    <Project Path="tests/OmniHub.Connectors.FanCourier.Tests/OmniHub.Connectors.FanCourier.Tests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Sandbox.Tests/OmniHub.Connectors.Sandbox.Tests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Shopify.Tests/OmniHub.Connectors.Shopify.Tests.csproj" />
     <Project Path="tests/OmniHub.Connectors.Vendure.Tests/OmniHub.Connectors.Vendure.Tests.csproj" />
