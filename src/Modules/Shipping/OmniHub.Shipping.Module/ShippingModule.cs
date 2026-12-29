@@ -23,7 +23,9 @@ public static class ShippingModule
 
     public static IEndpointRouteBuilder MapShippingEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/shipments").WithTags("Shipping");
+        var group = endpoints.MapGroup("/api/shipments")
+            .WithTags("Shipping")
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
 
         group.MapGet("/", async (Guid? orderId, ITenantContext tenant, IShippingService shipping, CancellationToken ct) =>
             TypedResults.Ok(await shipping.ListShipmentsAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false)));

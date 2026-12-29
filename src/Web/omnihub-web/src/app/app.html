@@ -11,8 +11,17 @@
       <a routerLink="/catalog" routerLinkActive="active">Catalog &amp; Listings</a>
       <a routerLink="/automations" routerLinkActive="active">Automations</a>
       <a routerLink="/integrations" routerLinkActive="active">Integrations</a>
+      @if (session.hasPermission('users:manage')) {
+        <a routerLink="/team" routerLinkActive="active">Team &amp; Access</a>
+      }
     </nav>
     <div class="sidebar-footer">
+      @if (session.authenticated()) {
+        <div>
+          <small>{{ session.displayName() }} ({{ session.role() }})</small>
+        </div>
+        <button type="button" (click)="signOut()">Sign Out</button>
+      }
       <small>Cell: <code>{{ session.cellId() }}</code></small>
     </div>
   </aside>

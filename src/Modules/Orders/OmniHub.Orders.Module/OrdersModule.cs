@@ -21,16 +21,18 @@ public static class OrdersModule
 
     public static IEndpointRouteBuilder MapOrdersEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/orders");
+        var group = endpoints.MapGroup("/api/orders")
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersWrite));
 
         group.MapGet("/", async (string? status, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
-            TypedResults.Ok(await orders.ListOrdersAsync(tenant.TenantId, status, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await orders.ListOrdersAsync(tenant.TenantId, status, ct).ConfigureAwait(false)))
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead));
 
         group.MapGet("/{orderId:guid}", async (Guid orderId, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
         {
             var detail = await orders.GetOrderAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false);
             return detail is null ? Results.NotFound() : TypedResults.Ok(detail);
-        });
+        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead));
 
         group.MapPost("/ingest", async (IngestOrderRequest req, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
         {
@@ -61,7 +63,7 @@ public static class OrdersModule
                 new CommitOrderPickCommand(tenant.TenantId, orderId, req.BinId, req.SkuId, req.Quantity, req.IdempotencyKey, req.UseFefo), ct)
                 .ConfigureAwait(false);
             return TypedResults.Ok(result);
-        });
+        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
 
         group.MapPost("/{orderId:guid}/cancel", async (
             Guid orderId,
@@ -83,14 +85,15 @@ public static class OrdersModule
         {
             await orders.AttachShipmentAsync(tenant.TenantId, orderId, req.CarrierCode, req.TrackingNumber, ct).ConfigureAwait(false);
             return TypedResults.NoContent();
-        });
+        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
 
         group.MapPost("/batch-pick-list", async (
             BatchPickListRequest req,
             ITenantContext tenant,
             IOrderIntake orders,
             CancellationToken ct) =>
-            TypedResults.Ok(await orders.GenerateBatchPickListAsync(tenant.TenantId, req.OrderIds, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await orders.GenerateBatchPickListAsync(tenant.TenantId, req.OrderIds, ct).ConfigureAwait(false)))
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
 
         group.MapPost("/bulk-status", async (
             BulkStatusRequest req,

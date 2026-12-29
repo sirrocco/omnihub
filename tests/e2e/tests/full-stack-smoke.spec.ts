@@ -23,12 +23,27 @@ test.describe('OmniHub Full-Stack Smoke E2E (Real Backend + Postgres)', () => {
       data: { slug, displayName: `E2E Smoke ${slug}` },
     });
     expect(createTenantResp.ok()).toBeTruthy();
+    const createdTenant = await createTenantResp.json();
+    const tenantId = typeof createdTenant.tenantId === 'string' ? createdTenant.tenantId : createdTenant.tenantId.value;
+
+    const password = 'SmokeAdminPassword!2026';
+    const provisionResp = await request.post(`${apiUrl}/api/tenants/${tenantId}/members`, {
+      headers: { 'X-OmniHub-Admin-Key': adminKey },
+      data: {
+        email: 'smoke@omnihub.test',
+        displayName: 'Smoke Admin',
+        password,
+        role: 'Admin',
+        mustChangePassword: false,
+      },
+    });
+    expect(provisionResp.ok()).toBeTruthy();
 
     const tenantOrigin = `http://${slug}.localhost:${edgePort}`;
 
     // 1. Authenticate through EdgeProxy BFF so the browser context holds the HttpOnly cookie
     const loginResp = await page.request.post(`${tenantOrigin}/bff/login`, {
-      data: { email: 'smoke@omnihub.test', tenantSlug: slug },
+      data: { email: 'smoke@omnihub.test', password, tenantSlug: slug },
     });
     expect(loginResp.ok()).toBeTruthy();
 

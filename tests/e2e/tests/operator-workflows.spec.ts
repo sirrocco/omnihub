@@ -1,6 +1,38 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('OmniHub Operator Workspace (ADR-006)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/bff/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          userId: '01950000-0000-7000-8000-000000000009',
+          email: 'admin@acme.ro',
+          displayName: 'Acme Admin',
+          tenantId: '01950000-0000-7000-8000-000000000001',
+          tenantSlug: 'acme',
+          role: 'Admin',
+          permissions: [
+            'orders:read',
+            'orders:write',
+            'orders:pack',
+            'inventory:read',
+            'inventory:write',
+            'catalog:write',
+            'integrations:manage',
+            'automations:manage',
+            'invoicing:issue',
+            'users:manage',
+          ],
+          isPlatformAdmin: false,
+          mustChangePassword: false,
+        }),
+      })
+    );
+  });
+
   test('resolves tenant subdomain and navigates across all 6 operational views', async ({ page }) => {
     await page.goto('/orders');
 
@@ -285,5 +317,95 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
     const alert = page.locator('.alert');
     await expect(alert).toContainText('Synced orders from shopify/zola: 3 fetched across 1 page(s), 3 processed, 2 reserved.');
     await expect(alert).not.toContainText('undefined');
+  });
+
+  test('auth guard redirects unauthenticated users to /login and enforces /change-password', async ({ page }) => {
+    await page.route('**/bff/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ authenticated: false }),
+      })
+    );
+
+    await page.route('**/bff/login', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          userId: '01950000-0000-7000-8000-000000000010',
+          email: 'packer@acme.ro',
+          displayName: 'Ion Packer',
+          tenantId: '01950000-0000-7000-8000-000000000001',
+          tenantSlug: 'acme',
+          role: 'Packer',
+          permissions: ['orders:read', 'orders:pack', 'inventory:read'],
+          isPlatformAdmin: false,
+          mustChangePassword: true,
+        }),
+      })
+    );
+
+    await page.route('**/bff/change-password', (route) =>
+      route.fulfill({ status: 204, body: '' })
+    );
+
+    await page.goto('/orders');
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByRole('heading', { name: 'Sign in to OmniHub' })).toBeVisible();
+
+    await page.getByLabel('Email').fill('packer@acme.ro');
+    await page.getByLabel('Password').fill('TempPass!2026');
+    await page.getByRole('button', { name: 'Sign In' }).click();
+
+    await expect(page).toHaveURL(/\/change-password$/);
+    await expect(page.getByRole('heading', { name: 'Change Your Password' })).toBeVisible();
+
+    await page.getByLabel('Current / Temporary Password').fill('TempPass!2026');
+    await page.getByLabel('New Password (min 10 characters)').fill('NewStrongPass!2026');
+    await page.getByRole('button', { name: 'Update Password' }).click();
+
+    await expect(page).toHaveURL(/\/orders$/);
+    await expect(page.getByRole('heading', { name: 'Orders Inbox' })).toBeVisible();
+  });
+
+  test('team view provisions workspace member with role preset and extra permissions', async ({ page }) => {
+    const members: Array<Record<string, unknown>> = [];
+
+    await page.route('**/api/team/members', async (route) => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        const created = {
+          userId: '01950000-0000-7000-8000-000000000022',
+          email: body.email,
+          displayName: body.displayName,
+          role: body.role,
+          extraPermissions: body.extraPermissions ?? [],
+          effectivePermissions: ['orders:read', ...(body.extraPermissions ?? [])],
+          isPlatformAdmin: false,
+          mustChangePassword: true,
+          isDisabled: false,
+        };
+        members.push(created);
+        await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(created) });
+        return;
+      }
+
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(members) });
+    });
+
+    await page.goto('/team');
+    await expect(page.getByRole('heading', { name: 'Team & Access' })).toBeVisible();
+
+    await page.getByLabel('Email').fill('maria@acme.ro');
+    await page.getByLabel('Display Name').fill('Maria Operator');
+    await page.getByLabel('Temporary Password (min 10 chars)').fill('TempMaria!2026');
+    await page.getByLabel('Role Preset').selectOption('Operator');
+    await page.getByLabel('integrations:manage').check();
+    await page.getByRole('button', { name: 'Add Member' }).click();
+
+    await expect(page.getByText('Maria Operator')).toBeVisible();
+    await expect(page.getByText('integrations:manage').last()).toBeVisible();
   });
 });

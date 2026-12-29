@@ -25,7 +25,9 @@ public static class IntegrationsModule
 
     public static IEndpointRouteBuilder MapIntegrationsEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/integrations").WithTags("Integrations");
+        var group = endpoints.MapGroup("/api/integrations")
+            .WithTags("Integrations")
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.IntegrationsManage));
 
         group.MapGet("/channels", (IChannelAccountStore store) =>
             TypedResults.Ok(store.ListChannelDescriptors()));

@@ -37,7 +37,7 @@ This is the **single living execution checklist** for taking OmniHub from workin
 > **Exit Criteria:** 1 real merchant (e.g., Shopify + FAN Courier) is connected in `Shadow` mode on production infrastructure, ingesting real orders and tracking ledger parity with zero security holes.
 
 ### Must-Have Blockers
-- [ ] **Real User Auth & Tenant Membership (CRITICAL):** Replace the dev-only email lookup in `OmniHub.EdgeProxy` (`/bff/login`) with real user accounts, Argon2id/PBKDF2 password hashing (or magic link/passkey), per-tenant RBAC (`Admin`, `Packer`), and real `control_plane.user_memberships` verification.
+- [x] **Real User Auth & Tenant Membership (CRITICAL):** Replaced dev-only email lookup with global `control_plane.users` + `tenant_memberships` + server-backed `sessions` (SHA-256 token hashes, partial hot index, throttled `last_seen_at`) + `security_audit_log`, PBKDF2-SHA512 with timing-safe dummy verify & 5-attempt lockout, full-claim HMAC between `EdgeProxy` and `Api`, permission-based RBAC (`Admin`/`Operator`/`Packer` + `extra_permissions`), Platform Admin flag, server-enforced `must_change_password`, and Angular `/login`, `/change-password`, and `/team` views.
 - [ ] **Production Packaging & Deployment:** Add non-root `Dockerfile`s + `docker-compose.prod.yml` for `OmniHub.EdgeProxy`, `OmniHub.Api`, `OmniHub.ConnectorWorker`, and `omnihub-web`, deployed to Hetzner + Cloudflare + Tailscale per [HOSTING-AND-DEPLOYMENT.md](./HOSTING-AND-DEPLOYMENT.md).
 - [ ] **Production Backup & PITR Verification:** Enable PostgreSQL `wal_level=logical` + `wal-g`/`pgBackRest` continuous archiving to Cloudflare R2 and execute one verified restore drill checking `SUM(on_hand_delta) == on_hand_qty`.
 

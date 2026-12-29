@@ -33,11 +33,21 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         var badAdmin = await apiClient.SendAsync(badAdminReq);
         Assert.Equal(HttpStatusCode.Unauthorized, badAdmin.StatusCode);
 
-        // 4. Internal worker route without/with wrong X-OmniHub-Worker-Key -> 401
+        // 4. Internal worker & auth routes without/with wrong keys -> 401
         using var badWorkerReq = new HttpRequestMessage(HttpMethod.Get, "/internal/worker/sync-jobs/pending");
         badWorkerReq.Headers.TryAddWithoutValidation("X-OmniHub-Worker-Key", "wrong-worker-key");
         var badWorker = await apiClient.SendAsync(badWorkerReq);
         Assert.Equal(HttpStatusCode.Unauthorized, badWorker.StatusCode);
+
+        using var badInternalAuthReq = new HttpRequestMessage(HttpMethod.Post, "/internal/auth/authenticate");
+        badInternalAuthReq.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", "wrong-admin-key");
+        badInternalAuthReq.Content = JsonContent.Create(new { tenantSlug = "acme", email = "a@b.c", password = "x" });
+        var badInternalAuth = await apiClient.SendAsync(badInternalAuthReq);
+        Assert.Equal(HttpStatusCode.Unauthorized, badInternalAuth.StatusCode);
+
+        // 5. /hubs/operations without authenticated tenant context -> 401
+        var unauthHub = await apiClient.GetAsync("/hubs/operations");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthHub.StatusCode);
     }
 
     [Fact]
@@ -48,6 +58,9 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
 
         var tenantAId = await CreateTenantAsync(slugA, "Tenant Alpha");
         var tenantBId = await CreateTenantAsync(slugB, "Tenant Beta");
+
+        await ProvisionMemberAsync(tenantAId, "operator@alpha.test", "AlphaPassword!2026", "Admin");
+        await ProvisionMemberAsync(tenantBId, "operator@beta.test", "BetaPassword!2026", "Admin");
 
         using var edgeClient = fixture.EdgeProxyFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -62,11 +75,19 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
         }
 
-        // 2. Login on tenant A subdomain -> receives HttpOnly SameSite=Lax cookie
-        var cookieA = await LoginViaEdgeProxyAsync(edgeClient, slugA, "operator@alpha.test");
-        var cookieB = await LoginViaEdgeProxyAsync(edgeClient, slugB, "operator@beta.test");
+        // 2. Wrong password -> 401
+        using (var wrongPwdReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slugA}.localhost/bff/login"))
+        {
+            wrongPwdReq.Content = JsonContent.Create(new { email = "operator@alpha.test", password = "WrongPassword!999", tenantSlug = slugA });
+            var wrongPwdResp = await edgeClient.SendAsync(wrongPwdReq);
+            Assert.Equal(HttpStatusCode.Unauthorized, wrongPwdResp.StatusCode);
+        }
 
-        // 3. Cross-tenant subdomain spoofing: send Tenant A's cookie to Tenant B's host -> 403 Forbidden
+        // 3. Login on tenant A & B subdomains -> receives HttpOnly SameSite=Lax cookie
+        var cookieA = await LoginViaEdgeProxyAsync(edgeClient, slugA, "operator@alpha.test", "AlphaPassword!2026");
+        var cookieB = await LoginViaEdgeProxyAsync(edgeClient, slugB, "operator@beta.test", "BetaPassword!2026");
+
+        // 4. Cross-tenant subdomain spoofing: send Tenant A's cookie to Tenant B's host -> 403 Forbidden
         using (var spoofHostReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slugB}.localhost/api/catalog/skus"))
         {
             spoofHostReq.Headers.Add("Cookie", cookieA);
@@ -74,7 +95,17 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             Assert.Equal(HttpStatusCode.Forbidden, spoofHostResp.StatusCode);
         }
 
-        // 4. Create SKU as Tenant A (also inject a spoofed X-Tenant-Id for Tenant B to prove EdgeProxy strips it)
+        // 4b. Cross-subdomain CSRF defense: POST with mismatched sibling Origin header -> 403 Forbidden
+        using (var csrfReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slugA}.localhost/api/catalog/skus"))
+        {
+            csrfReq.Headers.Add("Cookie", cookieA);
+            csrfReq.Headers.TryAddWithoutValidation("Origin", $"http://{slugB}.localhost");
+            csrfReq.Content = JsonContent.Create(new { skuCode = "CSRF-SKU", name = "Blocked" });
+            var csrfResp = await edgeClient.SendAsync(csrfReq);
+            Assert.Equal(HttpStatusCode.Forbidden, csrfResp.StatusCode);
+        }
+
+        // 5. Create SKU as Tenant A (also inject spoofed X-Tenant-Id for Tenant B to prove EdgeProxy strips it)
         using (var createSkuReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slugA}.localhost/api/catalog/skus"))
         {
             createSkuReq.Headers.Add("Cookie", cookieA);
@@ -84,7 +115,7 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             Assert.Equal(HttpStatusCode.OK, createSkuResp.StatusCode);
         }
 
-        // 5. Tenant A sees its SKU; Tenant B sees zero SKUs (strict BOLA/IDOR isolation)
+        // 6. Tenant A sees its SKU; Tenant B sees zero SKUs (strict BOLA/IDOR isolation)
         using (var listAReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slugA}.localhost/api/catalog/skus"))
         {
             listAReq.Headers.Add("Cookie", cookieA);
@@ -103,14 +134,38 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             Assert.DoesNotContain("ALPHA-ONLY-SKU", bodyB, StringComparison.Ordinal);
         }
 
-        Assert.NotEqual(tenantAId, tenantBId);
+        // 7. Server-backed logout immediately revokes the session token
+        using (var logoutReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slugA}.localhost/bff/logout"))
+        {
+            logoutReq.Headers.Add("Cookie", cookieA);
+            var logoutResp = await edgeClient.SendAsync(logoutReq);
+            Assert.Equal(HttpStatusCode.NoContent, logoutResp.StatusCode);
+        }
+
+        using (var afterLogoutReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slugA}.localhost/api/catalog/skus"))
+        {
+            afterLogoutReq.Headers.Add("Cookie", cookieA);
+            var afterLogoutResp = await edgeClient.SendAsync(afterLogoutReq);
+            Assert.Equal(HttpStatusCode.Unauthorized, afterLogoutResp.StatusCode);
+        }
     }
 
     [Fact]
-    public async Task EdgeProxy_Proxies_Shopify_Webhook_To_ConnectorWorker_And_Ingests_Order_Into_Api()
+    public async Task EdgeProxy_And_Api_Enforce_MustChangePassword_And_Granular_Permissions()
     {
-        var slug = $"wh-{Guid.NewGuid():N}"[..14];
-        var tenantId = await CreateTenantAsync(slug, "Webhook Merchant");
+        var slug = $"rbac-{Guid.NewGuid():N}"[..14];
+        var tenantId = await CreateTenantAsync(slug, "RBAC Merchant");
+
+        // 1. Packer with mustChangePassword=true
+        await ProvisionMemberAsync(tenantId, "packer@rbac.test", "TempPacker!2026", "Packer", mustChangePassword: true);
+        // 2. Operator with extra integrations:manage permission
+        await ProvisionMemberAsync(
+            tenantId,
+            "ops-plus@rbac.test",
+            "OpsPlusPass!2026",
+            "Operator",
+            extraPermissions: ["integrations:manage"],
+            mustChangePassword: false);
 
         using var edgeClient = fixture.EdgeProxyFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -118,7 +173,78 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
             HandleCookies = false,
         });
 
-        var cookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "ops@webhook.test");
+        var packerCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "packer@rbac.test", "TempPacker!2026");
+
+        // Blocked server-side from /api/* until password is changed
+        using (var blockedReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/orders"))
+        {
+            blockedReq.Headers.Add("Cookie", packerCookie);
+            var blockedResp = await edgeClient.SendAsync(blockedReq);
+            Assert.Equal(HttpStatusCode.Forbidden, blockedResp.StatusCode);
+        }
+
+        // Change password via /bff/change-password -> unblocks normal workspace access
+        using (var changeReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slug}.localhost/bff/change-password"))
+        {
+            changeReq.Headers.Add("Cookie", packerCookie);
+            changeReq.Content = JsonContent.Create(new
+            {
+                currentPassword = "TempPacker!2026",
+                newPassword = "NewStrongPacker!2026",
+            });
+            var changeResp = await edgeClient.SendAsync(changeReq);
+            Assert.Equal(HttpStatusCode.NoContent, changeResp.StatusCode);
+        }
+
+        // Packer can read orders, but gets 403 on integrations & team management
+        using (var ordersReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/orders"))
+        {
+            ordersReq.Headers.Add("Cookie", packerCookie);
+            Assert.Equal(HttpStatusCode.OK, (await edgeClient.SendAsync(ordersReq)).StatusCode);
+        }
+
+        using (var forbiddenIntReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/integrations/accounts"))
+        {
+            forbiddenIntReq.Headers.Add("Cookie", packerCookie);
+            Assert.Equal(HttpStatusCode.Forbidden, (await edgeClient.SendAsync(forbiddenIntReq)).StatusCode);
+        }
+
+        using (var forbiddenTeamReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/team/members"))
+        {
+            forbiddenTeamReq.Headers.Add("Cookie", packerCookie);
+            Assert.Equal(HttpStatusCode.Forbidden, (await edgeClient.SendAsync(forbiddenTeamReq)).StatusCode);
+        }
+
+        // Operator with extra integrations:manage permission gets 200 on integrations, still 403 on team
+        var opsCookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "ops-plus@rbac.test", "OpsPlusPass!2026");
+
+        using (var allowedIntReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/integrations/accounts"))
+        {
+            allowedIntReq.Headers.Add("Cookie", opsCookie);
+            Assert.Equal(HttpStatusCode.OK, (await edgeClient.SendAsync(allowedIntReq)).StatusCode);
+        }
+
+        using (var opsTeamReq = new HttpRequestMessage(HttpMethod.Get, $"http://{slug}.localhost/api/team/members"))
+        {
+            opsTeamReq.Headers.Add("Cookie", opsCookie);
+            Assert.Equal(HttpStatusCode.Forbidden, (await edgeClient.SendAsync(opsTeamReq)).StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task EdgeProxy_Proxies_Shopify_Webhook_To_ConnectorWorker_And_Ingests_Order_Into_Api()
+    {
+        var slug = $"wh-{Guid.NewGuid():N}"[..14];
+        var tenantId = await CreateTenantAsync(slug, "Webhook Merchant");
+        await ProvisionMemberAsync(tenantId, "ops@webhook.test", "WebhookPass!2026", "Admin");
+
+        using var edgeClient = fixture.EdgeProxyFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false,
+        });
+
+        var cookie = await LoginViaEdgeProxyAsync(edgeClient, slug, "ops@webhook.test", "WebhookPass!2026");
 
         // Configure a Shopify account via EdgeProxy -> Api with a known webhook secret
         const string webhookSecret = "shpss_e2e_test_webhook_secret";
@@ -198,10 +324,35 @@ public sealed class EdgeProxyApiWorkerSecurityTests(FullStackHttpFixture fixture
         return Guid.Parse(raw!);
     }
 
-    private static async Task<string> LoginViaEdgeProxyAsync(HttpClient edgeClient, string slug, string email)
+    private async Task ProvisionMemberAsync(
+        Guid tenantId,
+        string email,
+        string password,
+        string role,
+        string[]? extraPermissions = null,
+        bool mustChangePassword = false)
+    {
+        using var apiClient = fixture.ApiFactory.CreateClient();
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/tenants/{tenantId:D}/members");
+        req.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", FullStackHttpFixture.AdminKey);
+        req.Content = JsonContent.Create(new
+        {
+            email,
+            displayName = email,
+            password,
+            role,
+            extraPermissions,
+            mustChangePassword,
+        });
+
+        var resp = await apiClient.SendAsync(req);
+        Assert.True(resp.IsSuccessStatusCode, $"Member provision failed: {resp.StatusCode}");
+    }
+
+    private static async Task<string> LoginViaEdgeProxyAsync(HttpClient edgeClient, string slug, string email, string password)
     {
         using var loginReq = new HttpRequestMessage(HttpMethod.Post, $"http://{slug}.localhost/bff/login");
-        loginReq.Content = JsonContent.Create(new { email, tenantSlug = slug });
+        loginReq.Content = JsonContent.Create(new { email, password, tenantSlug = slug });
 
         var resp = await edgeClient.SendAsync(loginReq);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);

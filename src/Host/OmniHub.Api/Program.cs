@@ -22,7 +22,9 @@ using Scalar.AspNetCore;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<ITenantContext, HttpTenantContext>();
+builder.Services.AddScoped<HttpIdentityContext>();
+builder.Services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<HttpIdentityContext>());
+builder.Services.AddScoped<IUserContext>(sp => sp.GetRequiredService<HttpIdentityContext>());
 builder.Services.AddSingleton(new ActivitySource("OmniHub.Api"));
 builder.Services.AddProblemDetails();
 builder.Services.AddSignalR();
@@ -75,10 +77,12 @@ app.Use(async (context, next) =>
     await next();
 });
 
-// Fail-closed security boundary enforcement:
+// Fail-closed security & RBAC boundary enforcement:
 // 1. /internal/worker/* requires a valid X-OmniHub-Worker-Key (constant-time comparison).
-// 2. /api/tenants/* requires X-OmniHub-Admin-Key (except dev-mode slug lookup when explicitly enabled).
-// 3. All other /api/* routes require a verified TenantId (signed by EdgeProxy or dev-mode opt-in).
+// 2. /internal/auth/* requires X-OmniHub-Admin-Key ONLY (never browser sessions).
+// 3. /api/tenants/* requires X-OmniHub-Admin-Key OR an authenticated Platform Admin session.
+// 4. All other /api/* and /hubs/* routes require a verified TenantId + UserContext (HMAC-signed by EdgeProxy)
+//    and enforce must-change-password + fail-closed endpoint-metadata permissions.
 app.Use(async (context, next) =>
 {
     var path = context.Request.Path.Value ?? string.Empty;
@@ -100,6 +104,21 @@ app.Use(async (context, next) =>
         return;
     }
 
+    if (path.StartsWith("/internal/auth", StringComparison.OrdinalIgnoreCase))
+    {
+        var expectedAdminKey = config["Security:ControlPlaneAdminKey"];
+        var providedAdminKey = context.Request.Headers["X-OmniHub-Admin-Key"].FirstOrDefault();
+        if (!FixedTimeSecretEquals(expectedAdminKey, providedAdminKey))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await Results.Problem(title: "Internal BFF authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            return;
+        }
+
+        await next();
+        return;
+    }
+
     if (path.StartsWith("/api/tenants", StringComparison.OrdinalIgnoreCase))
     {
         var allowDevOpenSlugLookup = env.IsDevelopment()
@@ -111,7 +130,12 @@ app.Use(async (context, next) =>
         {
             var expectedAdminKey = config["Security:ControlPlaneAdminKey"];
             var providedAdminKey = context.Request.Headers["X-OmniHub-Admin-Key"].FirstOrDefault();
-            if (!FixedTimeSecretEquals(expectedAdminKey, providedAdminKey))
+            var isValidAdminKey = FixedTimeSecretEquals(expectedAdminKey, providedAdminKey);
+
+            var userContext = context.RequestServices.GetRequiredService<IUserContext>();
+            var isPlatformAdminSession = userContext.IsAuthenticated && userContext.IsPlatformAdmin && !userContext.MustChangePassword;
+
+            if (!isValidAdminKey && !isPlatformAdminSession)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 await Results.Problem(title: "Control plane authorization required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
@@ -123,7 +147,9 @@ app.Use(async (context, next) =>
         return;
     }
 
-    if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+    var isApiRoute = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+    var isHubRoute = path.StartsWith("/hubs/", StringComparison.OrdinalIgnoreCase);
+    if (isApiRoute || isHubRoute)
     {
         var tenantContext = context.RequestServices.GetRequiredService<ITenantContext>();
         if (tenantContext.TenantId.IsEmpty)
@@ -134,19 +160,41 @@ app.Use(async (context, next) =>
                 statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
             return;
         }
+
+        var userContext = context.RequestServices.GetRequiredService<IUserContext>();
+        if (userContext.MustChangePassword)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await Results.Problem(
+                title: "Password change required before accessing workspace.",
+                statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+            return;
+        }
+
+        if (isApiRoute)
+        {
+            // Fail-closed endpoint metadata RBAC: every /api/* endpoint must explicitly declare
+            // RequiredPermissionMetadata (either a specific permission or AnyTenantMember).
+            var endpoint = context.GetEndpoint();
+            if (endpoint is not null)
+            {
+                var permMeta = endpoint.Metadata.GetMetadata<RequiredPermissionMetadata>();
+                if (permMeta is null ||
+                    (permMeta.Permission is not null && !userContext.HasPermission(permMeta.Permission)))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await Results.Problem(
+                        title: "Insufficient permissions for this operation.",
+                        statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+                    return;
+                }
+            }
+        }
     }
 
     await next();
 });
 
-if (app.Configuration.GetValue("Database:AutoMigrate", false))
-{
-    var migrator = app.Services.GetRequiredService<IDatabaseMigrator>();
-    await migrator.MigrateControlPlaneAsync();
-    await migrator.MigrateCellAsync("shared-1");
-}
-
-// Keep OpenAPI/Scalar disabled in Production unless explicitly opted in.
 var enableApiDocs = app.Environment.IsDevelopment() || app.Configuration.GetValue("ApiDocs:Enabled", false);
 if (enableApiDocs)
 {
@@ -187,78 +235,112 @@ static bool FixedTimeSecretEquals(string? expected, string? provided)
            CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
 }
 
-internal sealed class HttpTenantContext(
+internal sealed class HttpIdentityContext(
     IHttpContextAccessor accessor,
     IConfiguration configuration,
     IHostEnvironment environment,
-    TimeProvider timeProvider) : ITenantContext
+    TimeProvider timeProvider) : ITenantContext, IUserContext
 {
     private static readonly TimeSpan MaxEdgeSignatureSkew = TimeSpan.FromMinutes(5);
+    private static readonly HashSet<string> EmptyPermissions = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> AllPermissions = new(TenantPermissions.All, StringComparer.Ordinal);
 
-    public TenantId TenantId
+    private bool _resolved;
+    private TenantId _tenantId = TenantId.Empty;
+    private string? _tenantSlug;
+    private Guid _userId;
+    private bool _isAuthenticated;
+    private bool _isPlatformAdmin;
+    private bool _mustChangePassword;
+    private IReadOnlySet<string> _permissions = EmptyPermissions;
+
+    public TenantId TenantId { get { EnsureResolved(); return _tenantId; } }
+    public string? TenantSlug { get { EnsureResolved(); return _tenantSlug; } }
+    public Guid UserId { get { EnsureResolved(); return _userId; } }
+    public bool IsAuthenticated { get { EnsureResolved(); return _isAuthenticated; } }
+    public bool IsPlatformAdmin { get { EnsureResolved(); return _isPlatformAdmin; } }
+    public bool MustChangePassword { get { EnsureResolved(); return _mustChangePassword; } }
+    public IReadOnlySet<string> Permissions { get { EnsureResolved(); return _permissions; } }
+
+    private void EnsureResolved()
     {
-        get
+        if (_resolved) return;
+        _resolved = true;
+
+        var httpContext = accessor.HttpContext;
+        if (httpContext is null) return;
+
+        var rawTenantId = httpContext.Request.Headers[EdgeIdentitySigner.TenantIdHeader].FirstOrDefault();
+        if (!Guid.TryParse(rawTenantId, out var parsedTenantId) || parsedTenantId == Guid.Empty)
         {
-            var httpContext = accessor.HttpContext;
-            if (httpContext is null)
+            return;
+        }
+
+        var slug = httpContext.Request.Headers[EdgeIdentitySigner.TenantSlugHeader].FirstOrDefault() ?? string.Empty;
+        var edgeSigningKey = configuration["Security:EdgeSigningKey"];
+        var providedSig = httpContext.Request.Headers[EdgeIdentitySigner.SignatureHeader].FirstOrDefault();
+        var providedTs = httpContext.Request.Headers[EdgeIdentitySigner.TimestampHeader].FirstOrDefault();
+
+        // Production path: verify full-claim HMAC-SHA256 signature stamped by OmniHub.EdgeProxy.
+        if (!string.IsNullOrWhiteSpace(edgeSigningKey) &&
+            !string.IsNullOrWhiteSpace(providedSig) &&
+            EdgeIdentitySigner.TryParseTimestamp(providedTs, out var unixSeconds))
+        {
+            var rawUserId = httpContext.Request.Headers[EdgeIdentitySigner.UserIdHeader].FirstOrDefault();
+            if (!Guid.TryParse(rawUserId, out var parsedUserId) || parsedUserId == Guid.Empty)
             {
-                return TenantId.Empty;
+                return;
             }
 
-            var rawTenantId = httpContext.Request.Headers["X-Tenant-Id"].FirstOrDefault();
-            if (!Guid.TryParse(rawTenantId, out var parsedId) || parsedId == Guid.Empty)
+            var permsCsv = httpContext.Request.Headers[EdgeIdentitySigner.UserPermissionsHeader].FirstOrDefault() ?? string.Empty;
+            var isPlatformAdmin = string.Equals(httpContext.Request.Headers[EdgeIdentitySigner.PlatformAdminHeader].FirstOrDefault(), "1", StringComparison.Ordinal);
+            var mustChangePassword = string.Equals(httpContext.Request.Headers[EdgeIdentitySigner.MustChangePasswordHeader].FirstOrDefault(), "1", StringComparison.Ordinal);
+
+            if (!EdgeIdentitySigner.VerifySignature(
+                    edgeSigningKey,
+                    parsedTenantId,
+                    slug,
+                    parsedUserId,
+                    isPlatformAdmin,
+                    mustChangePassword,
+                    permsCsv,
+                    unixSeconds,
+                    providedSig,
+                    timeProvider.GetUtcNow(),
+                    MaxEdgeSignatureSkew))
             {
-                return TenantId.Empty;
+                return;
             }
 
-            var slug = httpContext.Request.Headers["X-Tenant-Slug"].FirstOrDefault() ?? string.Empty;
-            var edgeSigningKey = configuration["Security:EdgeSigningKey"];
-            var providedSig = httpContext.Request.Headers["X-OmniHub-Edge-Sig"].FirstOrDefault();
-            var providedTs = httpContext.Request.Headers["X-OmniHub-Edge-Timestamp"].FirstOrDefault();
+            _tenantId = new TenantId(parsedTenantId);
+            _tenantSlug = slug;
+            _userId = parsedUserId;
+            _isAuthenticated = true;
+            _isPlatformAdmin = isPlatformAdmin;
+            _mustChangePassword = mustChangePassword;
+            _permissions = string.IsNullOrWhiteSpace(permsCsv)
+                ? EmptyPermissions
+                : new HashSet<string>(permsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
+            return;
+        }
 
-            // Production path: verify HMAC-SHA256 signature stamped by OmniHub.EdgeProxy (zero BOLA/IDOR spoofing).
-            if (!string.IsNullOrWhiteSpace(edgeSigningKey) &&
-                !string.IsNullOrWhiteSpace(providedSig) &&
-                long.TryParse(providedTs, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSeconds))
-            {
-                var signedAt = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
-                if (Math.Abs((timeProvider.GetUtcNow() - signedAt).TotalSeconds) <= MaxEdgeSignatureSkew.TotalSeconds)
-                {
-                    var payload = $"{parsedId:D}:{slug}:{unixSeconds}";
-                    var expectedSig = Convert.ToHexStringLower(
-                        HMACSHA256.HashData(Encoding.UTF8.GetBytes(edgeSigningKey), Encoding.UTF8.GetBytes(payload)));
-
-                    var expectedBytes = Encoding.UTF8.GetBytes(expectedSig);
-                    var providedBytes = Encoding.UTF8.GetBytes(providedSig.Trim().ToLowerInvariant());
-                    if (expectedBytes.Length == providedBytes.Length &&
-                        CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
-                    {
-                        return new TenantId(parsedId);
-                    }
-                }
-
-                return TenantId.Empty;
-            }
-
-            // Local development opt-in only (never enabled in Production).
-            if (environment.IsDevelopment() && configuration.GetValue("Security:AllowUnsignedTenantHeader", false))
-            {
-                return new TenantId(parsedId);
-            }
-
-            return TenantId.Empty;
+        // Local development opt-in only (never enabled in Production).
+        if (environment.IsDevelopment() && configuration.GetValue("Security:AllowUnsignedTenantHeader", false))
+        {
+            _tenantId = new TenantId(parsedTenantId);
+            _tenantSlug = slug;
+            _isAuthenticated = true;
+            _permissions = AllPermissions;
         }
     }
-
-    public string? TenantSlug => accessor.HttpContext?.Request.Headers["X-Tenant-Slug"].FirstOrDefault();
 }
 
-internal sealed class OperationsHub(ITenantContext tenantContext) : Hub
+internal sealed class OperationsHub(ITenantContext tenantContext, IUserContext userContext) : Hub
 {
     // Secure by Design: bind SignalR group strictly from server-resolved TenantContext—never from a client parameter.
     public Task JoinTenantGroup()
     {
-        if (tenantContext.TenantId.IsEmpty)
+        if (tenantContext.TenantId.IsEmpty || !userContext.IsAuthenticated || userContext.MustChangePassword)
         {
             throw new HubException("Authenticated tenant context is required.");
         }

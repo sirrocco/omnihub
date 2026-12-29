@@ -21,7 +21,8 @@ public static class AutomationModule
 
     public static IEndpointRouteBuilder MapAutomationEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/automations");
+        var group = endpoints.MapGroup("/api/automations")
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.AutomationsManage));
 
         group.MapGet("/statuses", async (ITenantContext tenant, IAutomationEngine engine, CancellationToken ct) =>
             TypedResults.Ok(await engine.ListCustomStatusesAsync(tenant.TenantId, ct).ConfigureAwait(false)));

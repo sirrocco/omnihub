@@ -21,10 +21,12 @@ public static class CatalogModule
 
     public static IEndpointRouteBuilder MapCatalogEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/catalog");
+        var group = endpoints.MapGroup("/api/catalog")
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.CatalogWrite));
 
         group.MapGet("/skus", async (ITenantContext tenant, ICatalogService catalog, CancellationToken ct) =>
-            TypedResults.Ok(await catalog.ListSkusAsync(tenant.TenantId, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await catalog.ListSkusAsync(tenant.TenantId, ct).ConfigureAwait(false)))
+            .WithMetadata(RequiredPermissionMetadata.AnyTenantMember);
 
         group.MapPost("/skus", async (CreateSkuRequest req, ITenantContext tenant, ICatalogService catalog, CancellationToken ct) =>
         {
