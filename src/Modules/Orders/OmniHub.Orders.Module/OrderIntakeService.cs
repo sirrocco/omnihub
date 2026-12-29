@@ -202,6 +202,35 @@ internal sealed class OrderIntakeService(
 
         if (command.IsFulfilled)
         {
+            // Resolve leaf SKUs for display/reporting without reserving live warehouse stock.
+            var resolved = await catalogService.ResolveChannelLinesAsync(
+                command.TenantId,
+                command.ChannelId.Trim(),
+                accountId,
+                command.Lines.Select(l => new ExternalOrderLineInput(l.ExternalSku.Trim(), l.Quantity)).ToArray(),
+                ct).ConfigureAwait(false);
+
+            if (resolved.LeafLines.Count > 0)
+            {
+                await using var resConn = await dbRouter.OpenConnectionAsync(command.TenantId, ct).ConfigureAwait(false);
+                await resConn.ExecuteAsync(
+                    new CommandDefinition(
+                        """
+                        INSERT INTO order_resolved_lines (tenant_id, order_id, sku_id, quantity, picked_qty)
+                        SELECT @TenantId, @OrderId, r.sku_id, r.qty, r.qty
+                        FROM unnest(@SkuIds::uuid[], @Quantities::bigint[]) AS r(sku_id, qty)
+                        ON CONFLICT (tenant_id, order_id, sku_id) DO NOTHING;
+                        """,
+                        new
+                        {
+                            TenantId = command.TenantId.Value,
+                            OrderId = orderId,
+                            SkuIds = resolved.LeafLines.Select(l => l.SkuId).ToArray(),
+                            Quantities = resolved.LeafLines.Select(l => l.Quantity).ToArray(),
+                        },
+                        cancellationToken: ct)).ConfigureAwait(false);
+            }
+
             var carrier = string.IsNullOrWhiteSpace(command.CarrierCode) ? command.ChannelId.Trim() : command.CarrierCode.Trim();
             var tracking = string.IsNullOrWhiteSpace(command.TrackingNumber) ? "FULFILLED-EXTERNALLY" : command.TrackingNumber.Trim();
             await AttachShipmentAsync(command.TenantId, orderId, carrier, tracking, ct).ConfigureAwait(false);
@@ -582,6 +611,7 @@ internal sealed class OrderIntakeService(
                 SET carrier_code = @CarrierCode,
                     tracking_number = @TrackingNumber,
                     status = 'SHIPPED'::order_status,
+                    status_reason = NULL,
                     updated_at = @Now
                 WHERE tenant_id = @TenantId AND order_id = @OrderId;
                 """,
