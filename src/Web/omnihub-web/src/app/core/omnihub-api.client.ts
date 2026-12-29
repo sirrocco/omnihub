@@ -103,7 +103,7 @@ export interface ListingSyncJobSnapshot {
   jobId: string;
   channelId: string;
   accountId: string;
-  status: 'Running' | 'Completed' | 'Failed';
+  status: 'Pending' | 'Running' | 'Completed' | 'Failed';
   pagesProcessed: number;
   fetchedCount: number;
   linkedCount: number;
@@ -296,8 +296,8 @@ export class OmniHubApiClient {
   syncChannelOrders(
     channelId: string,
     body: { channelAccountId?: string; sinceIso?: string }
-  ): Observable<SyncOrdersResponse> {
-    return this.http.post<SyncOrdersResponse>(`/api/integrations/${encodeURIComponent(channelId)}/sync-orders`, body);
+  ): Observable<ListingSyncJobSnapshot> {
+    return this.http.post<ListingSyncJobSnapshot>(`/api/integrations/${encodeURIComponent(channelId)}/sync-orders`, body);
   }
 
   listChannelDescriptors(): Observable<ChannelDescriptorDto[]> {

@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
@@ -18,8 +18,8 @@ import {
     <section class="page">
       <header class="page-header">
         <div>
-          <h1>Integrations &amp; Store Accounts</h1>
-          <p class="subtitle">Connect unlimited stores per tenant with encrypted credentials, schema-driven settings, and automated listing sync (ADR-003).</p>
+          <h1>Integrations</h1>
+          <p class="subtitle">Connect webstores, marketplaces, and shipping couriers with encrypted credentials and schema-driven settings (ADR-003).</p>
         </div>
         <div class="sync-options stack" style="gap: 0.35rem;">
           <label class="checkbox-label">
@@ -67,18 +67,18 @@ import {
       }
 
       <div class="card">
-        <h2>Available Connectors</h2>
+        <h2>Sales Channels &amp; Webstores</h2>
         <table>
           <thead>
             <tr>
-              <th>Connector</th>
+              <th>Channel</th>
               <th>Type</th>
               <th>Connected Stores</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            @for (ch of descriptors(); track ch.channelId) {
+            @for (ch of storeDescriptors(); track ch.channelId) {
               <tr>
                 <td><strong>{{ ch.displayName }}</strong></td>
                 <td>{{ ch.kind }}</td>
@@ -92,7 +92,42 @@ import {
                 </td>
                 <td>
                   <button type="button" class="btn secondary" (click)="openNewAccountForm(ch)">
-                    + Configure Store
+                    + Connect Store
+                  </button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-top: 1.5rem;">
+        <h2>Shipping Couriers</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Courier</th>
+              <th>Type</th>
+              <th>Connected Accounts</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (ch of courierDescriptors(); track ch.channelId) {
+              <tr>
+                <td><strong>{{ ch.displayName }}</strong></td>
+                <td>{{ ch.kind }}</td>
+                <td>
+                  @let chAccounts = accountsForChannel(ch.channelId);
+                  @if (chAccounts.length === 0) {
+                    <span class="muted">Not configured</span>
+                  } @else {
+                    <span class="badge">{{ chAccounts.length }} connected</span>
+                  }
+                </td>
+                <td>
+                  <button type="button" class="btn secondary" (click)="openNewAccountForm(ch)">
+                    + Connect Courier
                   </button>
                 </td>
               </tr>
@@ -103,11 +138,11 @@ import {
 
       @if (accounts().length > 0) {
         <div class="card" style="margin-top: 1.5rem;">
-          <h2>Connected Store Accounts</h2>
+          <h2>Connected Accounts</h2>
           <table>
             <thead>
               <tr>
-                <th>Channel</th>
+                <th>Provider</th>
                 <th>Account ID</th>
                 <th>Store / API URL</th>
                 <th>Secrets</th>
@@ -175,12 +210,12 @@ import {
 
           <form (ngSubmit)="saveAccount()" class="stack" style="margin-top: 1.25rem; max-width: 720px;">
             <label class="field">
-              <span>Store Name <strong>*</strong></span>
+              <span>{{ ch.kind === 'Courier' ? 'Courier Account Name' : 'Store Name' }} <strong>*</strong></span>
               <input
                 type="text"
                 [(ngModel)]="formDisplayName"
                 name="displayName"
-                placeholder="e.g. EU Flagship Store"
+                [placeholder]="ch.kind === 'Courier' ? 'e.g. FAN Courier Bucharest Warehouse' : 'e.g. EU Flagship Store'"
                 required />
               @if (!isEditingExisting()) {
                 <small class="muted">
@@ -227,7 +262,7 @@ import {
 
             <div class="actions" style="margin-top: 0.5rem;">
               <button type="submit" class="btn primary" [disabled]="savingAccount()">
-                {{ savingAccount() ? 'Saving...' : 'Save Store Configuration' }}
+                {{ savingAccount() ? 'Saving...' : (ch.kind === 'Courier' ? 'Save Courier Configuration' : 'Save Store Configuration') }}
               </button>
               <button type="button" class="btn secondary" (click)="closeForm()">Cancel</button>
             </div>
@@ -303,6 +338,12 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   readonly descriptors = signal<ChannelDescriptorDto[]>([]);
+  readonly storeDescriptors = computed(() =>
+    this.descriptors().filter((d) => d.kind !== 'Courier')
+  );
+  readonly courierDescriptors = computed(() =>
+    this.descriptors().filter((d) => d.kind === 'Courier')
+  );
   readonly accounts = signal<ChannelAccountSummaryDto[]>([]);
   readonly skus = signal<SkuDto[]>([]);
 
@@ -493,10 +534,10 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
       .subscribe({
         next: (job) => {
           this.activeSyncJob.set(job);
-          if (job.status === 'Running') {
-            this.pollTimer = setInterval(() => this.pollSyncJob(job.jobId), 600);
+          if (job.status === 'Pending' || job.status === 'Running') {
+            this.pollTimer = setInterval(() => this.pollSyncJob(job.jobId, 'listings'), 600);
           } else {
-            this.finishSyncJob(job);
+            this.finishSyncJob(job, 'listings');
           }
         },
         error: (err) => {
@@ -509,32 +550,45 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
       });
   }
 
-  private pollSyncJob(jobId: string): void {
+  private pollSyncJob(jobId: string, kind: 'listings' | 'orders'): void {
     this.api.getListingSyncJob(jobId).subscribe({
       next: (job) => {
         this.activeSyncJob.set(job);
-        if (job.status !== 'Running') {
-          this.finishSyncJob(job);
+        if (job.status !== 'Pending' && job.status !== 'Running') {
+          this.finishSyncJob(job, kind);
         }
       },
       error: () => {
         this.stopPolling();
         this.syncingKey.set(null);
+        this.syncingOrdersKey.set(null);
       },
     });
   }
 
-  private finishSyncJob(job: ListingSyncJobSnapshot): void {
+  private finishSyncJob(job: ListingSyncJobSnapshot, kind: 'listings' | 'orders'): void {
     this.stopPolling();
     this.syncingKey.set(null);
+    this.syncingOrdersKey.set(null);
 
     if (job.status === 'Failed') {
       this.feedbackError.set(true);
-      this.feedbackMessage.set(job.errorMessage || `Listing sync failed for ${job.channelId}/${job.accountId}.`);
+      this.feedbackMessage.set(
+        job.errorMessage || `${kind === 'orders' ? 'Order' : 'Listing'} sync failed for ${job.channelId}/${job.accountId}.`
+      );
       return;
     }
 
     this.feedbackError.set(false);
+    if (kind === 'orders') {
+      this.feedbackMessage.set(
+        `Synced orders from ${job.channelId}/${job.accountId}: ${job.fetchedCount} fetched across ${job.pagesProcessed} page(s), ${job.linkedCount} processed` +
+          (job.allocatedOrdersCount > 0 ? `, ${job.allocatedOrdersCount} reserved` : '') +
+          '.'
+      );
+      return;
+    }
+
     this.feedbackMessage.set(
       `Synced ${job.channelId}/${job.accountId}: ${job.fetchedCount} fetched across ${job.pagesProcessed} page(s), ${job.linkedCount} linked` +
         (job.createdSkusCount > 0 ? `, ${job.createdSkusCount} new SKUs created` : '') +
@@ -552,6 +606,7 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
 
   syncOrders(channelId: string, accountId: string): void {
     const key = `${channelId}:${accountId}`;
+    this.stopPolling();
     this.syncingOrdersKey.set(key);
     this.feedbackMessage.set('');
     this.feedbackError.set(false);
@@ -559,14 +614,13 @@ export class IntegrationsPageComponent implements OnInit, OnDestroy {
     this.api
       .syncChannelOrders(channelId, { channelAccountId: accountId })
       .subscribe({
-        next: (res) => {
-          this.syncingOrdersKey.set(null);
-          this.feedbackError.set(false);
-          this.feedbackMessage.set(
-            `Pulled ${res.fetchedCount} order(s) from ${res.channelId}/${accountId}: ` +
-              `${res.ingestedCount} new (${res.reservedCount} reserved, ${res.unmappedCount} unmapped, ${res.backorderedCount} backordered), ` +
-              `${res.duplicateCount} already ingested.`
-          );
+        next: (job) => {
+          this.activeSyncJob.set(job);
+          if (job.status === 'Pending' || job.status === 'Running') {
+            this.pollTimer = setInterval(() => this.pollSyncJob(job.jobId, 'orders'), 600);
+          } else {
+            this.finishSyncJob(job, 'orders');
+          }
         },
         error: (err) => {
           this.syncingOrdersKey.set(null);

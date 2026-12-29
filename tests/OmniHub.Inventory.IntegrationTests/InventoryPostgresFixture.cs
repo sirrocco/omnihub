@@ -4,11 +4,13 @@ using Microsoft.Extensions.Time.Testing;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
 using OmniHub.ControlPlane.Module;
+using OmniHub.Integrations.Module;
 using OmniHub.Inventory.Contracts;
 using OmniHub.Inventory.Module;
 using OmniHub.Invoicing.Module;
 using OmniHub.Orders.Module;
 using OmniHub.Platform.Data;
+using OmniHub.Shipping.Module;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -63,12 +65,16 @@ public sealed class InventoryPostgresFixture : IAsyncLifetime
             .Build();
 
         var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddDataProtection();
         services.AddSingleton(timeProvider);
         services.AddPlatformData(config);
         services.AddControlPlaneModule();
         services.AddCatalogModule();
+        services.AddIntegrationsModule();
         services.AddInventoryModule();
         services.AddOrdersModule();
+        services.AddShippingModule();
         services.AddAutomationModule();
         services.AddInvoicingModule();
 

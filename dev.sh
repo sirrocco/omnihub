@@ -158,9 +158,16 @@ PIDS+=($!)
 ) &
 PIDS+=($!)
 
-# 4. Angular SPA (:4200)
+# 4. Angular SPA (:4200) — use mkcert HTTPS automatically when .certs/localhost.pem is present
+WEB_ARGS=(--proxy-config proxy.conf.json --allowed-hosts .localhost)
+WEB_SCHEME="http"
+if [[ -f "$ROOT_DIR/.certs/localhost.pem" && -f "$ROOT_DIR/.certs/localhost-key.pem" ]]; then
+  WEB_ARGS+=(--ssl --ssl-cert "$ROOT_DIR/.certs/localhost.pem" --ssl-key "$ROOT_DIR/.certs/localhost-key.pem")
+  WEB_SCHEME="https"
+fi
+
 (
-  npm --prefix src/Web/omnihub-web run start -- --proxy-config proxy.conf.json --allowed-hosts .localhost 2>&1 \
+  npm --prefix src/Web/omnihub-web run start -- "${WEB_ARGS[@]}" 2>&1 \
   | prefix_logs "WEB   " "$C_WEB"
 ) &
 PIDS+=($!)
@@ -169,7 +176,7 @@ cat <<EOF
 
 ==> 4/4 OmniHub local stack starting! Press Ctrl+C to stop all app processes.
 
-  Angular SPA:        http://localhost:4200  (or http://{slug}.localhost:4200)
+  Angular SPA:        ${WEB_SCHEME}://myshop.localhost:4200  (or ${WEB_SCHEME}://localhost:4200)
   OmniHub.Api:        https://localhost:5001 (Scalar docs: https://localhost:5001/scalar/v1)
   OmniHub.EdgeProxy:  https://localhost:5000
   ConnectorWorker:    http://localhost:5002

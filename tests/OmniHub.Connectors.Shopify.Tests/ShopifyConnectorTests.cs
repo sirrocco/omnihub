@@ -251,6 +251,17 @@ public sealed class ShopifyConnectorTests
     }
 
     [Fact]
+    public async Task SideEffect_Client_Initializes_Cleanly_Without_OptionsValidationException()
+    {
+        await using var provider = BuildProvider([], _ => new HttpResponseMessage(HttpStatusCode.OK));
+        var factory = provider.GetRequiredService<IHttpClientFactory>();
+        using var sideEffectClient = factory.CreateClient("Shopify:SideEffect");
+        using var readClient = factory.CreateClient("Shopify:Read");
+        Assert.NotNull(sideEffectClient);
+        Assert.NotNull(readClient);
+    }
+
+    [Fact]
     public async Task ClientCredentials_Exchanges_ClientId_And_Secret_Once_And_Caches_AccessToken()
     {
         var tenantId = TenantId.New();

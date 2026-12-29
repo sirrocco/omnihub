@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Dapper;
 using Microsoft.AspNetCore.DataProtection;
@@ -302,7 +303,7 @@ internal sealed class PostgresChannelAccountStore(
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
 
-        var mergedSecrets = DecryptSecrets(existingEncrypted);
+        var mergedSecrets = DecryptSecrets(existingEncrypted, ignoreUnreadable: true);
         foreach (var (key, value) in command.Secrets)
         {
             if (!string.IsNullOrWhiteSpace(value))
@@ -510,16 +511,29 @@ internal sealed class PostgresChannelAccountStore(
         return string.IsNullOrWhiteSpace(slug) ? fallback : slug;
     }
 
-    private Dictionary<string, string> DecryptSecrets(string? encrypted)
+    private Dictionary<string, string> DecryptSecrets(string? encrypted, bool ignoreUnreadable = false)
     {
         if (string.IsNullOrWhiteSpace(encrypted))
         {
             return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
 
-        var json = _protector.Unprotect(encrypted);
-        return JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-               ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var json = _protector.Unprotect(encrypted);
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(json)
+                   ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (CryptographicException) when (ignoreUnreadable)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (CryptographicException ex)
+        {
+            throw new InvalidOperationException(
+                "Saved credentials could not be decrypted because the DataProtection key ring changed. Please edit and re-save credentials on the Integrations page.",
+                ex);
+        }
     }
 
     private static Dictionary<string, string> ParseSettings(string? json)

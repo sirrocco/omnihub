@@ -20,7 +20,7 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
     await expect(page.getByRole('heading', { name: 'Automations (IF / THEN)' })).toBeVisible();
 
     await page.getByRole('link', { name: 'Integrations' }).click();
-    await expect(page.getByRole('heading', { name: 'Integrations & Store Accounts' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Integrations', exact: true })).toBeVisible();
   });
 
   test('packing station locks label creation during UncertainTimeout until reconciled', async ({ page }) => {
@@ -158,8 +158,8 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
 
     await page.goto('/integrations');
 
-    await expect(page.getByRole('heading', { name: 'Connected Store Accounts' })).toHaveCount(0);
-    await page.getByRole('button', { name: '+ Configure Store' }).click();
+    await expect(page.getByRole('heading', { name: 'Connected Accounts' })).toHaveCount(0);
+    await page.getByRole('button', { name: '+ Connect Store' }).click();
 
     await page.getByLabel(/Store Name/).fill('EU Flagship Store');
     await expect(page.getByText('Auto-generated unique ID: eu-flagship-store')).toBeVisible();
@@ -167,7 +167,7 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
     await page.getByLabel(/Admin API Access Token/).fill('shpat_test_123');
     await page.getByRole('button', { name: 'Save Store Configuration' }).click();
 
-    await expect(page.getByRole('heading', { name: 'Connected Store Accounts' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Connected Accounts' })).toBeVisible();
     await expect(page.getByText('eu-flagship-store', { exact: true })).toBeVisible();
     await expect(page.getByText('1 encrypted')).toBeVisible();
 
@@ -177,5 +177,113 @@ test.describe('OmniHub Operator Workspace (ADR-006)', () => {
 
     await expect(page.getByRole('heading', { name: 'Unmatched shopify Listings (1)' })).toBeVisible();
     await expect(page.getByText('COFFEE-6PK')).toBeVisible();
+  });
+
+  test('integrations separates webstores from couriers and polls async Sync Orders without undefined', async ({ page }) => {
+    await page.route('**/api/catalog/skus', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+    );
+
+    await page.route('**/api/integrations/channels', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            channelId: 'shopify',
+            displayName: 'Shopify Admin API (REST + Webhooks)',
+            kind: 'Webstore',
+            supportsListingSync: true,
+            configFields: [],
+          },
+          {
+            channelId: 'fancourier',
+            displayName: 'FAN Courier (Romania)',
+            kind: 'Courier',
+            supportsListingSync: false,
+            configFields: [],
+          },
+        ]),
+      })
+    );
+
+    await page.route('**/api/integrations/accounts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            channelId: 'shopify',
+            accountId: 'zola',
+            displayName: 'Zola Shop',
+            baseUrl: 'https://zola.myshopify.com',
+            enabled: true,
+            settings: {},
+            configuredSecrets: ['clientSecret'],
+            updatedAt: '2026-12-29T16:00:00Z',
+          },
+        ]),
+      })
+    );
+
+    await page.route('**/api/integrations/shopify/sync-orders', (route) =>
+      route.fulfill({
+        status: 202,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobId: '01950000-0000-7000-8000-000000000099',
+          channelId: 'shopify',
+          accountId: 'zola',
+          status: 'Pending',
+          pagesProcessed: 0,
+          fetchedCount: 0,
+          linkedCount: 0,
+          createdSkusCount: 0,
+          stockSeededCount: 0,
+          unmatchedCount: 0,
+          retriedOrdersCount: 0,
+          allocatedOrdersCount: 0,
+          unmatchedListings: [],
+          startedAt: '2026-12-29T16:00:00Z',
+        }),
+      })
+    );
+
+    await page.route('**/api/integrations/sync-jobs/01950000-0000-7000-8000-000000000099', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobId: '01950000-0000-7000-8000-000000000099',
+          channelId: 'shopify',
+          accountId: 'zola',
+          status: 'Completed',
+          pagesProcessed: 1,
+          fetchedCount: 3,
+          linkedCount: 3,
+          createdSkusCount: 0,
+          stockSeededCount: 0,
+          unmatchedCount: 0,
+          retriedOrdersCount: 0,
+          allocatedOrdersCount: 2,
+          unmatchedListings: [],
+          startedAt: '2026-12-29T16:00:00Z',
+          completedAt: '2026-12-29T16:00:01Z',
+        }),
+      })
+    );
+
+    await page.goto('/integrations');
+
+    await expect(page.getByRole('heading', { name: 'Sales Channels & Webstores' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Shipping Couriers' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '+ Connect Store' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '+ Connect Courier' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Sync Orders' }).click();
+
+    const alert = page.locator('.alert');
+    await expect(alert).toContainText('Synced orders from shopify/zola: 3 fetched across 1 page(s), 3 processed, 2 reserved.');
+    await expect(alert).not.toContainText('undefined');
   });
 });

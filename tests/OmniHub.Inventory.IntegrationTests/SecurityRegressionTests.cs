@@ -1,9 +1,14 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OmniHub.Automation.Contracts;
 using OmniHub.ControlPlane.Contracts;
+using OmniHub.Integrations.Contracts;
+using OmniHub.Integrations.Module;
 using OmniHub.Invoicing.Contracts;
 using OmniHub.Orders.Contracts;
 using OmniHub.Platform.Abstractions;
+using OmniHub.Platform.Data;
 using Xunit;
 
 namespace OmniHub.Inventory.IntegrationTests;
@@ -92,5 +97,66 @@ public sealed class SecurityRegressionTests(InventoryPostgresFixture fixture)
         var halted = await directory.SetExecutionModeAsync(created.TenantId, TenantExecutionMode.Shadow);
         Assert.Equal(TenantExecutionMode.Shadow, halted!.ExecutionMode);
         Assert.Equal(TenantExecutionMode.Shadow, await resolver.GetExecutionModeAsync(created.TenantId));
+    }
+
+    [Fact]
+    public async Task Integrations_Recovers_From_Rotated_DataProtection_Key_On_Upsert()
+    {
+        var tenantId = TenantId.New();
+
+        // 1. Encrypt credentials using ephemeral key ring A
+        await using (var spA = BuildIntegrationsProviderWithEphemeralKey())
+        {
+            var storeA = spA.GetRequiredService<IChannelAccountStore>();
+            await storeA.UpsertAccountAsync(new UpsertChannelAccountCommand(
+                tenantId,
+                "shopify",
+                "zola-rot",
+                "Zola",
+                "https://zola.myshopify.com",
+                new Dictionary<string, string>(),
+                new Dictionary<string, string> { ["accessToken"] = "shpat_old_secret" }));
+        }
+
+        // 2. Simulate a rotated/missing DataProtection key ring (ephemeral key ring B)
+        await using var spB = BuildIntegrationsProviderWithEphemeralKey();
+        var storeB = spB.GetRequiredService<IChannelAccountStore>();
+
+        // Reading unreadable secrets throws a clean operator-safe InvalidOperationException (not raw CryptographicException)
+        var readEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            storeB.GetResolvedAccountAsync(tenantId, "shopify", "zola-rot"));
+        Assert.Contains("re-save credentials", readEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Re-saving fresh credentials overwrites the stale encrypted blob cleanly
+        await storeB.UpsertAccountAsync(new UpsertChannelAccountCommand(
+            tenantId,
+            "shopify",
+            "zola-rot",
+            "Zola",
+            "https://zola.myshopify.com",
+            new Dictionary<string, string>(),
+            new Dictionary<string, string> { ["accessToken"] = "shpat_new_secret" }));
+
+        var resolved = await storeB.GetResolvedAccountAsync(tenantId, "shopify", "zola-rot");
+        Assert.Equal("shpat_new_secret", resolved.AccessToken);
+    }
+
+    private ServiceProvider BuildIntegrationsProviderWithEphemeralKey()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Database:ControlPlaneConnectionString"] = fixture.ConnectionString,
+                ["Database:Cells:shared-1"] = fixture.ConnectionString,
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        services.AddPlatformData(config);
+        services.AddIntegrationsModule();
+        return services.BuildServiceProvider();
     }
 }

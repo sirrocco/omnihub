@@ -80,7 +80,12 @@ public sealed class Phase4FeaturesIntegrationTests(InventoryPostgresFixture fixt
         Assert.Equal(5, teeLine.TotalRemainingQty);
         Assert.Equal(2, teeLine.OrderCount);
 
-        var updatedCount = await orders.BulkUpdateStatusAsync(tenantId, [o1.OrderId, o2.OrderId], "PACKED");
+        // Raw bulk overwrite to PACKED must be rejected to prevent silent ledger drift
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            orders.BulkUpdateStatusAsync(tenantId, [o1.OrderId, o2.OrderId], "PACKED"));
+
+        // Bulk CANCELLED is allowed and releases reservations cleanly
+        var updatedCount = await orders.BulkUpdateStatusAsync(tenantId, [o1.OrderId, o2.OrderId], "CANCELLED");
         Assert.Equal(2, updatedCount);
     }
 
