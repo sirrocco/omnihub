@@ -31,7 +31,12 @@ public sealed record IngestOrderCommand(
     string? PaymentMethod = null,
     bool IsCashOnDelivery = false,
     string? CustomerNote = null,
-    string ChannelAccountId = "default");
+    string ChannelAccountId = "default",
+    bool IsCancelled = false,
+    string? CancelReason = null,
+    bool IsFulfilled = false,
+    string? CarrierCode = null,
+    string? TrackingNumber = null);
 
 public sealed record SyncExternalOrderLifecycleCommand(
     TenantId TenantId,

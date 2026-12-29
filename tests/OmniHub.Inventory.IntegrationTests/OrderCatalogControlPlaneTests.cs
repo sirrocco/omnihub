@@ -296,10 +296,35 @@ public sealed class OrderCatalogControlPlaneTests(InventoryPostgresFixture fixtu
         var fulfilled = await orders.SyncExternalLifecycleAsync(new SyncExternalOrderLifecycleCommand(
             tenantId, "shopify", "SHP-RICH-2", IsFulfilled: true, CarrierCode: "Sameday", TrackingNumber: "SMD-998877"));
         Assert.True(fulfilled.MarkedShipped);
+        Assert.True(fulfilled.StockReleased);
         Assert.Equal("SHIPPED", fulfilled.Status);
+        Assert.Equal(0, (await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId))!.ReservedQty);
 
         var detail2 = await orders.GetOrderAsync(tenantId, order2.OrderId);
         Assert.Equal("Sameday", detail2!.CarrierCode);
         Assert.Equal("SMD-998877", detail2.TrackingNumber);
+
+        // Order 3 & 4: Historical already-fulfilled & already-cancelled orders ingested directly never reserve live stock
+        var historicalShipped = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-HIST-1", warehouseId,
+            [new IngestOrderLine("ZOLA-MUG", 2, 59.99m, "RON")],
+            ExternalOrderNumber: "#1001",
+            IsFulfilled: true,
+            CarrierCode: "fancourier",
+            TrackingNumber: "FAN-0001"));
+        Assert.Equal("SHIPPED", historicalShipped.Status);
+        Assert.False(historicalShipped.AlreadyIngested);
+
+        var historicalCancelled = await orders.IngestAsync(new IngestOrderCommand(
+            tenantId, "shopify", "SHP-HIST-2", warehouseId,
+            [new IngestOrderLine("ZOLA-MUG", 2, 59.99m, "RON")],
+            ExternalOrderNumber: "#1002",
+            IsCancelled: true,
+            CancelReason: "other"));
+        Assert.Equal("CANCELLED", historicalCancelled.Status);
+
+        var finalBalance = await ledger.GetBalanceAsync(tenantId, warehouseId, sku.SkuId);
+        Assert.Equal(0, finalBalance!.ReservedQty);
+        Assert.Equal(5, finalBalance.AvailableQty);
     }
 }

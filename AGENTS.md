@@ -21,6 +21,7 @@ Read the relevant ADR before making structural changes:
 ## Non-Negotiable Module Rules (APOSD)
 - Every bounded context has exactly **two projects**: `*.Contracts` (pure interfaces/records) and `*.Module` (all implementations `internal` except one public `*Module` registration class).
 - Build **deep modules**—never create shallow pass-through Service/Manager/Repository layers.
+- **Design as if from the beginning (APOSD Ch. 3 & 16):** Never bolt a fix or feature onto a broken abstraction with tactical conditionals; refactor the boundary so the resulting design looks as if it had been designed that way from day one.
 - Modules may reference sibling `*.Contracts`, never sibling `*.Module` projects and never `OmniHub.Connectors.*`.
 - Prefer application code + explicit transactions + set-based SQL CTEs over PL/pgSQL stored procedures (reserve PL/pgSQL only as an escape hatch for proven flash-sale lock bottlenecks).
 

@@ -134,7 +134,34 @@ internal sealed class OrderIntakeService(
                     cancellationToken: ct)).ConfigureAwait(false);
 
             await tx.CommitAsync(ct).ConfigureAwait(false);
-            return new IngestOrderResult(existing.OrderId, existing.Status, AlreadyIngested: true, existing.StatusReason);
+
+            // Single deep entry point (APOSD Ch. 16): reconcile metadata and lifecycle on replay.
+            var synced = await SyncExternalLifecycleAsync(
+                new SyncExternalOrderLifecycleCommand(
+                    command.TenantId,
+                    command.ChannelId,
+                    command.ExternalOrderId,
+                    command.ExternalOrderNumber,
+                    command.PlacedAt,
+                    command.CustomerName,
+                    command.CustomerEmail,
+                    command.CustomerPhone,
+                    command.ShippingAddress,
+                    command.TotalAmount > 0m ? command.TotalAmount : null,
+                    command.Currency,
+                    command.FinancialStatus,
+                    command.PaymentMethod,
+                    command.IsCashOnDelivery,
+                    command.CustomerNote,
+                    command.IsCancelled,
+                    command.CancelReason,
+                    command.IsFulfilled,
+                    command.CarrierCode,
+                    command.TrackingNumber,
+                    accountId),
+                ct).ConfigureAwait(false);
+
+            return new IngestOrderResult(existing.OrderId, synced.Status ?? existing.Status, AlreadyIngested: true, existing.StatusReason);
         }
 
         var orderId = insertedId.Value;
@@ -163,7 +190,25 @@ internal sealed class OrderIntakeService(
 
         await tx.CommitAsync(ct).ConfigureAwait(false);
 
-        var (status, reason) = await AllocateOrderAsync(
+        // Historical / already-terminal external orders must never reserve live warehouse stock.
+        if (command.IsCancelled)
+        {
+            var reason = string.IsNullOrWhiteSpace(command.CancelReason)
+                ? $"Cancelled in {command.ChannelId.Trim()}"
+                : $"Cancelled in {command.ChannelId.Trim()}: {command.CancelReason.Trim()}";
+            await UpdateOrderStatusAsync(command.TenantId, orderId, "CANCELLED", reason, ct).ConfigureAwait(false);
+            return new IngestOrderResult(orderId, "CANCELLED", AlreadyIngested: false, reason);
+        }
+
+        if (command.IsFulfilled)
+        {
+            var carrier = string.IsNullOrWhiteSpace(command.CarrierCode) ? command.ChannelId.Trim() : command.CarrierCode.Trim();
+            var tracking = string.IsNullOrWhiteSpace(command.TrackingNumber) ? "FULFILLED-EXTERNALLY" : command.TrackingNumber.Trim();
+            await AttachShipmentAsync(command.TenantId, orderId, carrier, tracking, ct).ConfigureAwait(false);
+            return new IngestOrderResult(orderId, "SHIPPED", AlreadyIngested: false, null);
+        }
+
+        var (status, allocReason) = await AllocateOrderAsync(
             command.TenantId,
             orderId,
             command.ChannelId.Trim(),
@@ -173,7 +218,7 @@ internal sealed class OrderIntakeService(
             replaceExistingResolvedLines: false,
             ct).ConfigureAwait(false);
 
-        return new IngestOrderResult(orderId, status, AlreadyIngested: false, reason);
+        return new IngestOrderResult(orderId, status, AlreadyIngested: false, allocReason);
     }
 
     public async Task<SyncExternalOrderLifecycleResult> SyncExternalLifecycleAsync(
@@ -278,6 +323,16 @@ internal sealed class OrderIntakeService(
 
         if (command.IsFulfilled && existing.Status is not "CANCELLED" and not "SHIPPED")
         {
+            var released = false;
+            if (existing.Status == "RESERVED")
+            {
+                // Release any active reservation when fulfilled externally so SHIPPED orders never hold dangling stock locks.
+                await inventoryLedger.ReleaseAsync(
+                    new ReleaseReservationCommand(command.TenantId, existing.OrderId, $"ext-fulfill:{channelId}:{externalOrderId}"),
+                    ct).ConfigureAwait(false);
+                released = true;
+            }
+
             var carrier = string.IsNullOrWhiteSpace(command.CarrierCode) ? channelId : command.CarrierCode.Trim();
             var tracking = string.IsNullOrWhiteSpace(command.TrackingNumber) ? "FULFILLED-EXTERNALLY" : command.TrackingNumber.Trim();
             await AttachShipmentAsync(command.TenantId, existing.OrderId, carrier, tracking, ct).ConfigureAwait(false);
@@ -286,6 +341,7 @@ internal sealed class OrderIntakeService(
                 existing.OrderId,
                 "SHIPPED",
                 Found: true,
+                StockReleased: released,
                 MarkedShipped: true);
         }
 

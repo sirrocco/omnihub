@@ -277,19 +277,7 @@ internal sealed partial class SyncJobWorker(
                         CanonicalOrderMapping.ToIngestCommand(order, job.AccountId, job.WarehouseId),
                         ct).ConfigureAwait(false);
 
-                    var finalStatus = result.Status;
-                    if (result.AlreadyIngested || order.IsCancelled || order.IsFulfilled)
-                    {
-                        var lifecycle = await coreApi.SyncOrderLifecycleAsync(
-                            CanonicalOrderMapping.ToLifecycleCommand(order, job.AccountId),
-                            ct).ConfigureAwait(false);
-                        if (lifecycle.Status is not null)
-                        {
-                            finalStatus = lifecycle.Status;
-                        }
-                    }
-
-                    if (string.Equals(finalStatus, "RESERVED", StringComparison.Ordinal))
+                    if (string.Equals(result.Status, "RESERVED", StringComparison.Ordinal))
                     {
                         allocatedTotal++;
                     }

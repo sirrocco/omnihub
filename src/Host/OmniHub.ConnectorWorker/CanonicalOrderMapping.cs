@@ -24,7 +24,12 @@ internal static class CanonicalOrderMapping
             order.PaymentMethod,
             order.IsCashOnDelivery,
             order.CustomerNote,
-            channelAccountId);
+            channelAccountId,
+            order.IsCancelled,
+            order.CancelReason,
+            order.IsFulfilled,
+            order.CarrierCode,
+            order.TrackingNumber);
 
     public static SyncExternalOrderLifecycleCommand ToLifecycleCommand(CanonicalOrderEvent order, string channelAccountId) =>
         new(
