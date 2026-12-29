@@ -905,6 +905,125 @@ internal sealed class InventoryLedger(
                 row.Version);
     }
 
+    public async Task<InventorySummaryDto> GetSummaryAsync(TenantId tenantId, CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var row = await conn.QuerySingleAsync<InventorySummaryDto>(
+            new CommandDefinition(
+                """
+                SELECT
+                    COUNT(*)::bigint AS TotalSkus,
+                    COALESCE(SUM(on_hand_qty), 0)::bigint AS TotalOnHand,
+                    COALESCE(SUM(reserved_qty), 0)::bigint AS TotalReserved,
+                    COALESCE(SUM(available_qty), 0)::bigint AS TotalAvailable,
+                    COUNT(*) FILTER (WHERE available_qty > 0 AND available_qty <= 5)::bigint AS LowStockSkus,
+                    COUNT(*) FILTER (WHERE available_qty = 0)::bigint AS OutOfStockSkus
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId;
+                """,
+                new { TenantId = tenantId.Value },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return row;
+    }
+
+    public async Task<IReadOnlyList<InventoryBalanceSnapshot>> ListBalancesAsync(
+        TenantId tenantId,
+        string? filter = null,
+        int limit = 100,
+        int offset = 0,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        var clampedLimit = Math.Clamp(limit, 1, 200);
+        var clampedOffset = Math.Max(0, offset);
+
+        // Strict allowlist for filter clauses (zero SQL interpolation of untrusted tokens).
+        var filterClause = (filter?.Trim().ToLowerInvariant()) switch
+        {
+            "reserved" => "AND reserved_qty > 0",
+            "low" => "AND available_qty > 0 AND available_qty <= 5",
+            "out_of_stock" => "AND available_qty = 0",
+            "in_stock" => "AND available_qty > 0",
+            _ => string.Empty,
+        };
+
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        var rows = await conn.QueryAsync<BalanceRow>(
+            new CommandDefinition(
+                $"""
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId,
+                       on_hand_qty AS OnHandQty, reserved_qty AS ReservedQty,
+                       available_qty AS AvailableQty, version AS Version
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId
+                  {filterClause}
+                ORDER BY reserved_qty DESC, updated_at DESC, sku_id ASC
+                LIMIT @Limit OFFSET @Offset;
+                """,
+                new { TenantId = tenantId.Value, Limit = clampedLimit, Offset = clampedOffset },
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        return rows.Select(r => new InventoryBalanceSnapshot(
+            tenantId, r.WarehouseId, r.SkuId, r.OnHandQty, r.ReservedQty, r.AvailableQty, r.Version)).ToArray();
+    }
+
+    public async Task<IReadOnlyList<InventoryLedgerEntryDto>> ListLedgerEntriesAsync(
+        TenantId tenantId,
+        Guid? skuId = null,
+        int limit = 100,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty)
+        {
+            throw new ArgumentException("TenantId cannot be empty.", nameof(tenantId));
+        }
+
+        var clampedLimit = Math.Clamp(limit, 1, 200);
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+
+        var sql = skuId.HasValue
+            ? """
+              SELECT ledger_id AS LedgerId, warehouse_id AS WarehouseId, bin_id AS BinId,
+                     sku_id AS SkuId, movement_type::text AS MovementType,
+                     on_hand_delta AS OnHandDelta, reserved_delta AS ReservedDelta,
+                     unit_cost AS UnitCost, currency AS Currency,
+                     reference_type AS ReferenceType, reference_id AS ReferenceId,
+                     created_at AS CreatedAt
+              FROM inventory_ledger
+              WHERE tenant_id = @TenantId AND sku_id = @SkuId
+              ORDER BY created_at DESC
+              LIMIT @Limit;
+              """
+            : """
+              SELECT ledger_id AS LedgerId, warehouse_id AS WarehouseId, bin_id AS BinId,
+                     sku_id AS SkuId, movement_type::text AS MovementType,
+                     on_hand_delta AS OnHandDelta, reserved_delta AS ReservedDelta,
+                     unit_cost AS UnitCost, currency AS Currency,
+                     reference_type AS ReferenceType, reference_id AS ReferenceId,
+                     created_at AS CreatedAt
+              FROM inventory_ledger
+              WHERE tenant_id = @TenantId
+              ORDER BY created_at DESC
+              LIMIT @Limit;
+              """;
+
+        var rows = await conn.QueryAsync<InventoryLedgerEntryDto>(
+            new CommandDefinition(sql, new { TenantId = tenantId.Value, SkuId = skuId, Limit = clampedLimit }, cancellationToken: ct))
+            .ConfigureAwait(false);
+
+        return rows.AsList();
+    }
+
     private static async Task<bool> TryClaimIdempotencyKeyAsync(
         ITenantDbTransaction tx,
         TenantId tenantId,

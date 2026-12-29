@@ -85,6 +85,28 @@ public sealed record InventoryBalanceSnapshot(
     long AvailableQty,
     long Version);
 
+public sealed record InventorySummaryDto(
+    long TotalSkus,
+    long TotalOnHand,
+    long TotalReserved,
+    long TotalAvailable,
+    long LowStockSkus,
+    long OutOfStockSkus);
+
+public sealed record InventoryLedgerEntryDto(
+    Guid LedgerId,
+    Guid WarehouseId,
+    Guid? BinId,
+    Guid SkuId,
+    string MovementType,
+    long OnHandDelta,
+    long ReservedDelta,
+    decimal? UnitCost,
+    string? Currency,
+    string ReferenceType,
+    Guid? ReferenceId,
+    DateTimeOffset CreatedAt);
+
 /// <summary>
 /// Deep module facade for all inventory mutations (ADR-002).
 /// Implementations own lock ordering, idempotency, FIFO/FEFO cost layers, and outbox atomicity.
@@ -98,4 +120,7 @@ public interface IInventoryLedger
     Task AdjustAsync(AdjustInventoryCommand command, CancellationToken ct = default);
     Task<RestockReturnResult> RestockReturnAsync(RestockReturnCommand command, CancellationToken ct = default);
     Task<InventoryBalanceSnapshot?> GetBalanceAsync(TenantId tenantId, Guid warehouseId, Guid skuId, CancellationToken ct = default);
+    Task<InventorySummaryDto> GetSummaryAsync(TenantId tenantId, CancellationToken ct = default);
+    Task<IReadOnlyList<InventoryBalanceSnapshot>> ListBalancesAsync(TenantId tenantId, string? filter = null, int limit = 100, int offset = 0, CancellationToken ct = default);
+    Task<IReadOnlyList<InventoryLedgerEntryDto>> ListLedgerEntriesAsync(TenantId tenantId, Guid? skuId = null, int limit = 100, CancellationToken ct = default);
 }

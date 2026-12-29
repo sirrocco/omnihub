@@ -31,6 +31,30 @@ export interface InventoryBalanceSnapshot {
   version: number;
 }
 
+export interface InventorySummaryDto {
+  totalSkus: number;
+  totalOnHand: number;
+  totalReserved: number;
+  totalAvailable: number;
+  lowStockSkus: number;
+  outOfStockSkus: number;
+}
+
+export interface InventoryLedgerEntryDto {
+  ledgerId: string;
+  warehouseId: string;
+  binId?: string | null;
+  skuId: string;
+  movementType: string;
+  onHandDelta: number;
+  reservedDelta: number;
+  unitCost?: number | null;
+  currency?: string | null;
+  referenceType: string;
+  referenceId?: string | null;
+  createdAt: string;
+}
+
 export interface OrderShippingAddressDto {
   recipientName?: string | null;
   company?: string | null;
@@ -247,6 +271,31 @@ export class OmniHubApiClient {
 
   getBalance(warehouseId: string, skuId: string): Observable<InventoryBalanceSnapshot> {
     return this.http.get<InventoryBalanceSnapshot>(`/api/inventory/balances/${warehouseId}/${skuId}`);
+  }
+
+  getInventorySummary(): Observable<InventorySummaryDto> {
+    return this.http.get<InventorySummaryDto>('/api/inventory/summary');
+  }
+
+  listInventoryBalances(filter = 'all', limit = 100, offset = 0): Observable<InventoryBalanceSnapshot[]> {
+    return this.http.get<InventoryBalanceSnapshot[]>(
+      `/api/inventory/balances?filter=${encodeURIComponent(filter)}&limit=${limit}&offset=${offset}`
+    );
+  }
+
+  listInventoryLedger(skuId?: string, limit = 50): Observable<InventoryLedgerEntryDto[]> {
+    const query = skuId ? `?skuId=${encodeURIComponent(skuId)}&limit=${limit}` : `?limit=${limit}`;
+    return this.http.get<InventoryLedgerEntryDto[]>(`/api/inventory/ledger${query}`);
+  }
+
+  adjustStock(body: {
+    warehouseId: string;
+    skuId: string;
+    deltaQuantity: number;
+    reason: string;
+    idempotencyKey: string;
+  }): Observable<void> {
+    return this.http.post<void>('/api/inventory/adjust', body);
   }
 
   listOrders(status?: string): Observable<OrderSummaryDto[]> {

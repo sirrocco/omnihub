@@ -72,6 +72,26 @@ public static class InventoryModule
             return TypedResults.Ok(result);
         });
 
+        group.MapGet("/summary", async (ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
+            TypedResults.Ok(await ledger.GetSummaryAsync(tenant.TenantId, ct).ConfigureAwait(false)));
+
+        group.MapGet("/balances", async (
+            string? filter,
+            int? limit,
+            int? offset,
+            ITenantContext tenant,
+            IInventoryLedger ledger,
+            CancellationToken ct) =>
+            TypedResults.Ok(await ledger.ListBalancesAsync(tenant.TenantId, filter, limit ?? 100, offset ?? 0, ct).ConfigureAwait(false)));
+
+        group.MapGet("/ledger", async (
+            Guid? skuId,
+            int? limit,
+            ITenantContext tenant,
+            IInventoryLedger ledger,
+            CancellationToken ct) =>
+            TypedResults.Ok(await ledger.ListLedgerEntriesAsync(tenant.TenantId, skuId, limit ?? 100, ct).ConfigureAwait(false)));
+
         group.MapGet("/balances/{warehouseId:guid}/{skuId:guid}", async (
             Guid warehouseId,
             Guid skuId,
