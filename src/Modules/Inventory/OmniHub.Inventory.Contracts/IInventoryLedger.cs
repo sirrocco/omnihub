@@ -76,6 +76,21 @@ public sealed record RestockReturnCommand(
 
 public sealed record RestockReturnResult(bool AlreadyProcessed, bool RestockedToSellable);
 
+public sealed record ReconcileExternalStockCommand(
+    TenantId TenantId,
+    Guid WarehouseId,
+    Guid SkuId,
+    long ExternalAvailableQty,
+    string SourceChannelId,
+    string SourceAccountId,
+    string IdempotencyKey);
+
+public sealed record ReconcileExternalStockResult(
+    bool Changed,
+    long OnHandDelta,
+    long NewOnHandQty,
+    long NewAvailableQty);
+
 public sealed record InventoryBalanceSnapshot(
     TenantId TenantId,
     Guid WarehouseId,
@@ -118,6 +133,7 @@ public interface IInventoryLedger
     Task<PickCommitResult> CommitPickAsync(CommitPickCommand command, CancellationToken ct = default);
     Task ReceiveAsync(ReceiveInventoryCommand command, CancellationToken ct = default);
     Task AdjustAsync(AdjustInventoryCommand command, CancellationToken ct = default);
+    Task<ReconcileExternalStockResult> ReconcileExternalStockAsync(ReconcileExternalStockCommand command, CancellationToken ct = default);
     Task<RestockReturnResult> RestockReturnAsync(RestockReturnCommand command, CancellationToken ct = default);
     Task<InventoryBalanceSnapshot?> GetBalanceAsync(TenantId tenantId, Guid warehouseId, Guid skuId, CancellationToken ct = default);
     Task<InventorySummaryDto> GetSummaryAsync(TenantId tenantId, CancellationToken ct = default);

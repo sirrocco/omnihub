@@ -46,6 +46,9 @@ internal sealed class PostgresChannelAccountStore(
                     HelpText: "Required only in Live Mode when pushing stock back to Shopify."),
                 new("currency", "Store Currency", "select", Required: false,
                     Options: ["USD", "EUR", "GBP", "RON", "PLN"]),
+                new("stockSyncMode", "Stock Sync Direction", "select", Required: false,
+                    HelpText: "PushToChannel = OmniHub is Stock Master (default). PullFromChannel = Shopify is Stock Master (ingests inventory_levels/update and skips pushing back). Disabled = no automated stock sync.",
+                    Options: ["PushToChannel", "PullFromChannel", "Disabled"]),
             ]),
         new(
             "vendure",
@@ -63,6 +66,9 @@ internal sealed class PostgresChannelAccountStore(
                     Placeholder: "••••••••"),
                 new("webhookSecret", "Webhook HMAC Secret", "secret", Required: false,
                     Placeholder: "vendure-webhook-secret"),
+                new("stockSyncMode", "Stock Sync Direction", "select", Required: false,
+                    HelpText: "PushToChannel = OmniHub is Stock Master (default). PullFromChannel = Vendure is Stock Master. Disabled = no automated stock sync.",
+                    Options: ["PushToChannel", "PullFromChannel", "Disabled"]),
             ]),
         new(
             "fancourier",

@@ -177,6 +177,30 @@ public abstract record LabelCancellationOutcome
     public sealed record RetryableFailure(TimeSpan? RetryAfter, string Reason) : LabelCancellationOutcome;
 }
 
+public sealed record CanonicalInventoryLevelEvent(
+    TenantId TenantId,
+    string ChannelId,
+    string ChannelAccountId,
+    string ExternalListingId,
+    long AvailableQty,
+    string? ExternalEventId = null);
+
+public interface IInventoryWebhookProvider
+{
+    string ChannelId { get; }
+    string WebhookSignatureHeaderName => "X-Webhook-Signature";
+    string? WebhookTopicHeaderName => null;
+    bool CanHandleInventoryWebhook(string? webhookTopic);
+
+    Task<CanonicalInventoryLevelEvent?> ParseInventoryWebhookAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        ReadOnlyMemory<byte> rawBody,
+        string signatureHeader,
+        string? webhookTopic,
+        CancellationToken ct = default);
+}
+
 public interface IOrderProvider
 {
     string ChannelId { get; }

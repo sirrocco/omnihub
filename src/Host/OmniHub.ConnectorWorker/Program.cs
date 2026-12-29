@@ -53,6 +53,7 @@ app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
     string accountId,
     HttpRequest httpRequest,
     IEnumerable<IOrderProvider> providers,
+    IEnumerable<IInventoryWebhookProvider> inventoryProviders,
     CoreApiClient coreApi,
     CancellationToken ct) =>
 {
@@ -99,13 +100,60 @@ app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
         : null;
 
     var normalizedAccount = accountId.Trim();
+    var rawBody = buffer.ToArray();
+    var tid = new TenantId(tenantId);
+
+    // Check if this webhook topic is an inbound inventory-level update (PullFromChannel mode).
+    var invProvider = inventoryProviders.FirstOrDefault(p =>
+        string.Equals(p.ChannelId, normalizedChannel, StringComparison.OrdinalIgnoreCase) &&
+        p.CanHandleInventoryWebhook(webhookTopic));
+
+    if (invProvider is not null)
+    {
+        CanonicalInventoryLevelEvent? stockEvent;
+        try
+        {
+            stockEvent = await invProvider.ParseInventoryWebhookAsync(
+                tid, normalizedAccount, rawBody, signatureHeader, webhookTopic, ct).ConfigureAwait(false);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (stockEvent is null)
+        {
+            return Results.Ok(new { ignored = true, topic = webhookTopic });
+        }
+
+        var idempotencyKey = $"ext-stock:{normalizedChannel}:{normalizedAccount}:{stockEvent.ExternalEventId ?? stockEvent.ExternalListingId}";
+        var reconciled = await coreApi.ReconcileExternalStockAsync(
+            tid,
+            defaultWarehouseId,
+            normalizedChannel,
+            normalizedAccount,
+            stockEvent.ExternalListingId,
+            stockEvent.AvailableQty,
+            idempotencyKey,
+            ct).ConfigureAwait(false);
+
+        return Results.Ok(new
+        {
+            topic = webhookTopic,
+            reconciled.Found,
+            reconciled.Changed,
+            reconciled.OnHandDelta,
+            reconciled.AllocatedOrdersCount,
+        });
+    }
+
     CanonicalOrderEvent canonical;
     try
     {
         canonical = await provider.ParseWebhookAsync(
-            new TenantId(tenantId),
+            tid,
             normalizedAccount,
-            buffer.ToArray(),
+            rawBody,
             signatureHeader,
             webhookTopic,
             ct).ConfigureAwait(false);
@@ -119,22 +167,10 @@ app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
         CanonicalOrderMapping.ToIngestCommand(canonical, normalizedAccount, defaultWarehouseId),
         ct).ConfigureAwait(false);
 
-    var finalStatus = ingestResult.Status;
-    if (ingestResult.AlreadyIngested || canonical.IsCancelled || canonical.IsFulfilled)
-    {
-        var lifecycle = await coreApi.SyncOrderLifecycleAsync(
-            CanonicalOrderMapping.ToLifecycleCommand(canonical, normalizedAccount),
-            ct).ConfigureAwait(false);
-        if (lifecycle.Status is not null)
-        {
-            finalStatus = lifecycle.Status;
-        }
-    }
-
     return Results.Ok(new
     {
         orderId = ingestResult.OrderId,
-        status = finalStatus,
+        status = ingestResult.Status,
         alreadyIngested = ingestResult.AlreadyIngested,
     });
 });

@@ -251,6 +251,50 @@ public sealed class ShopifyConnectorTests
     }
 
     [Fact]
+    public async Task InventoryWebhook_Parses_In_PullFromChannel_Mode_And_Ignores_In_PushToChannel_Mode()
+    {
+        var tenantId = TenantId.New();
+        const string secret = "whsec_shopify_inv_test";
+        var pullShop = new ChannelAccountConfig(
+            tenantId, "shopify", "pull-store",
+            new Uri("https://pull.myshopify.com"),
+            AccessToken: "shpat_1",
+            WebhookSecret: secret,
+            Settings: new Dictionary<string, string> { ["stockSyncMode"] = "PullFromChannel", ["locationId"] = "999" });
+
+        var pushShop = new ChannelAccountConfig(
+            tenantId, "shopify", "push-store",
+            new Uri("https://push.myshopify.com"),
+            AccessToken: "shpat_2",
+            WebhookSecret: secret,
+            Settings: new Dictionary<string, string> { ["stockSyncMode"] = "PushToChannel" });
+
+        await using var provider = BuildProvider([pullShop, pushShop], _ => new HttpResponseMessage(HttpStatusCode.OK));
+        var invWebhook = provider.GetRequiredService<IInventoryWebhookProvider>();
+
+        Assert.True(invWebhook.CanHandleInventoryWebhook("inventory_levels/update"));
+        Assert.False(invWebhook.CanHandleInventoryWebhook("orders/create"));
+
+        var bodyBytes = Encoding.UTF8.GetBytes("""{"inventory_item_id":52468583956827,"location_id":999,"available":14,"updated_at":"2026-12-29T17:00:00Z"}""");
+        var validSig = Convert.ToBase64String(
+            System.Security.Cryptography.HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), bodyBytes));
+
+        // Invalid signature fails closed
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            invWebhook.ParseInventoryWebhookAsync(tenantId, "pull-store", bodyBytes, "invalid-sig", "inventory_levels/update"));
+
+        // PushToChannel ignores inbound stock updates (zero echo loops)
+        var ignored = await invWebhook.ParseInventoryWebhookAsync(tenantId, "push-store", bodyBytes, validSig, "inventory_levels/update");
+        Assert.Null(ignored);
+
+        // PullFromChannel parses canonical inventory event
+        var parsed = await invWebhook.ParseInventoryWebhookAsync(tenantId, "pull-store", bodyBytes, validSig, "inventory_levels/update");
+        Assert.NotNull(parsed);
+        Assert.Equal("52468583956827", parsed.ExternalListingId);
+        Assert.Equal(14, parsed.AvailableQty);
+    }
+
+    [Fact]
     public async Task SideEffect_Client_Initializes_Cleanly_Without_OptionsValidationException()
     {
         await using var provider = BuildProvider([], _ => new HttpResponseMessage(HttpStatusCode.OK));

@@ -137,6 +137,16 @@ internal sealed record ShopifyInventorySetRequest(
     [property: JsonPropertyName("inventory_item_id")] long InventoryItemId,
     [property: JsonPropertyName("available")] long Available);
 
+internal sealed record ShopifyInventoryLevelWebhookDto(
+    [property: JsonPropertyName("inventory_item_id")]
+    [property: JsonConverter(typeof(FlexibleStringIdConverter))]
+    string? InventoryItemId,
+    [property: JsonPropertyName("location_id")]
+    [property: JsonConverter(typeof(FlexibleStringIdConverter))]
+    string? LocationId,
+    [property: JsonPropertyName("available")] long? Available,
+    [property: JsonPropertyName("updated_at")] string? UpdatedAt);
+
 internal sealed record ShopifyVariantPriceBody(
     [property: JsonPropertyName("id")] long Id,
     [property: JsonPropertyName("price")] string Price);
@@ -165,6 +175,7 @@ internal sealed record ShopifyOAuthTokenResponse(
 [JsonSerializable(typeof(ShopifyOrdersListResponse))]
 [JsonSerializable(typeof(ShopifyProductsListResponse))]
 [JsonSerializable(typeof(ShopifyInventorySetRequest))]
+[JsonSerializable(typeof(ShopifyInventoryLevelWebhookDto))]
 [JsonSerializable(typeof(ShopifyVariantPriceUpdateRequest))]
 [JsonSerializable(typeof(ShopifyCreateFulfillmentRequest))]
 [JsonSerializable(typeof(ShopifyOAuthTokenResponse))]

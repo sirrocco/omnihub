@@ -189,6 +189,53 @@ internal static class InternalWorkerEndpoints
             return TypedResults.Ok(new RetryChannelOrdersResponse(retried, allocated));
         });
 
+        group.MapPost("/inventory/reconcile-external-stock", async (
+            ReconcileExternalStockBody req,
+            ICatalogService catalog,
+            IInventoryLedger ledger,
+            IOrderIntake orders,
+            CancellationToken ct) =>
+        {
+            var listing = await catalog.FindListingByExternalIdAsync(
+                req.TenantId, req.ChannelId, req.ChannelAccountId, req.ExternalListingId, ct).ConfigureAwait(false);
+
+            if (listing is null)
+            {
+                return TypedResults.Ok(new ReconcileExternalStockApiResponse(Found: false, Changed: false, OnHandDelta: 0, AllocatedOrdersCount: 0));
+            }
+
+            var scaledAvailable = checked(req.AvailableQty * Math.Max(1, listing.PackMultiplier));
+            var result = await ledger.ReconcileExternalStockAsync(
+                new ReconcileExternalStockCommand(
+                    req.TenantId,
+                    req.WarehouseId,
+                    listing.SkuId,
+                    scaledAvailable,
+                    req.ChannelId,
+                    req.ChannelAccountId,
+                    req.IdempotencyKey), ct).ConfigureAwait(false);
+
+            var allocated = 0;
+            if (result.OnHandDelta > 0)
+            {
+                var backordered = await orders.ListOrdersAsync(req.TenantId, "BACKORDERED", ct).ConfigureAwait(false);
+                foreach (var order in backordered)
+                {
+                    var retry = await orders.RetryAllocationAsync(req.TenantId, order.OrderId, ct).ConfigureAwait(false);
+                    if (retry is not null && string.Equals(retry.Status, "RESERVED", StringComparison.Ordinal))
+                    {
+                        allocated++;
+                    }
+                }
+            }
+
+            return TypedResults.Ok(new ReconcileExternalStockApiResponse(
+                Found: true,
+                Changed: result.Changed,
+                OnHandDelta: result.OnHandDelta,
+                AllocatedOrdersCount: allocated));
+        });
+
         // ---------------------------------------------------------------------
         // Shipping Label Dispatch, Timeout Reconciliation & Cancellation
         // ---------------------------------------------------------------------
@@ -390,4 +437,19 @@ internal static class InternalWorkerEndpoints
     private sealed record ShipmentRetryBody(int? RetryAfterSeconds, string Reason);
 
     private sealed record CompleteShipmentCancellationBody(bool Cancelled, string? SafeErrorMessage);
+
+    private sealed record ReconcileExternalStockBody(
+        TenantId TenantId,
+        Guid WarehouseId,
+        string ChannelId,
+        string ChannelAccountId,
+        string ExternalListingId,
+        long AvailableQty,
+        string IdempotencyKey);
+
+    private sealed record ReconcileExternalStockApiResponse(
+        bool Found,
+        bool Changed,
+        long OnHandDelta,
+        int AllocatedOrdersCount);
 }

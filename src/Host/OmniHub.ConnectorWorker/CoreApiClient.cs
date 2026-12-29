@@ -262,6 +262,36 @@ internal sealed class CoreApiClient(HttpClient httpClient)
         resp.EnsureSuccessStatusCode();
     }
 
+    public async Task<ExternalStockReconcileResult> ReconcileExternalStockAsync(
+        TenantId tenantId,
+        Guid warehouseId,
+        string channelId,
+        string channelAccountId,
+        string externalListingId,
+        long availableQty,
+        string idempotencyKey,
+        CancellationToken ct)
+    {
+        using var resp = await httpClient.PostAsJsonAsync(
+            "/internal/worker/inventory/reconcile-external-stock",
+            new
+            {
+                TenantId = tenantId,
+                WarehouseId = warehouseId,
+                ChannelId = channelId,
+                ChannelAccountId = channelAccountId,
+                ExternalListingId = externalListingId,
+                AvailableQty = availableQty,
+                IdempotencyKey = idempotencyKey,
+            },
+            ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadFromJsonAsync<ExternalStockReconcileResult>(ct).ConfigureAwait(false)
+            ?? new ExternalStockReconcileResult(false, false, 0, 0);
+    }
+
+    public sealed record ExternalStockReconcileResult(bool Found, bool Changed, long OnHandDelta, int AllocatedOrdersCount);
+
     private sealed record ExecutionModeResponse(string ExecutionMode);
 
     private sealed record SeedStockResponse(bool Seeded);

@@ -94,6 +94,7 @@ public interface ICatalogService
     Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(TenantId tenantId, string channelId, IReadOnlyList<ExternalOrderLineInput> lines, CancellationToken ct = default);
     Task<ChannelLineResolutionResult> ResolveChannelLinesAsync(TenantId tenantId, string channelId, string channelAccountId, IReadOnlyList<ExternalOrderLineInput> lines, CancellationToken ct = default);
     Task<IReadOnlyList<ChannelListingDto>> GetListingsForSkuAsync(TenantId tenantId, Guid skuId, CancellationToken ct = default);
+    Task<ChannelListingDto?> FindListingByExternalIdAsync(TenantId tenantId, string channelId, string channelAccountId, string externalListingId, CancellationToken ct = default);
     Task<IReadOnlyList<SkuDto>> ListSkusAsync(TenantId tenantId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, SkuDto>> GetSkusByIdsAsync(TenantId tenantId, IReadOnlyList<Guid> skuIds, CancellationToken ct = default);
     Task<ChannelListingImportResult> ImportChannelListingsAsync(ImportChannelListingsCommand command, CancellationToken ct = default);

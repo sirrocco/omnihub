@@ -54,6 +54,7 @@ public static class ShopifyConnectorRegistration
         services.AddScoped<IOrderProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddScoped<IListingPublisher>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddScoped<IListingCatalogProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
+        services.AddScoped<IInventoryWebhookProvider>(sp => sp.GetRequiredService<ShopifyChannelAdapter>());
         services.AddSingleton<IChannelDescriptor, ShopifyChannelDescriptor>();
 
         return services;
@@ -89,5 +90,8 @@ internal sealed class ShopifyChannelDescriptor : IChannelDescriptor
             HelpText: "Required only in Live Mode when pushing stock back to Shopify."),
         new("currency", "Store Currency", ChannelFieldKind.Select, Required: false,
             Options: ["USD", "EUR", "GBP", "RON", "PLN"]),
+        new("stockSyncMode", "Stock Sync Direction", ChannelFieldKind.Select, Required: false,
+            HelpText: "PushToChannel = OmniHub is Stock Master (default). PullFromChannel = Shopify is Stock Master. Disabled = no automated stock sync.",
+            Options: ["PushToChannel", "PullFromChannel", "Disabled"]),
     ];
 }

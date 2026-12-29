@@ -134,13 +134,63 @@ internal sealed partial class ShopifyChannelAdapter(
     ShopifyRateLimiter rateLimiter,
     ShopifyTokenCache tokenCache,
     ILogger<ShopifyChannelAdapter> logger,
-    IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider
+    IOptions<ShopifyOptions> options) : IOrderProvider, IListingPublisher, IListingCatalogProvider, IInventoryWebhookProvider
 {
     public string ChannelId => ShopifyMapper.Channel;
 
     public string WebhookSignatureHeaderName => "X-Shopify-Hmac-Sha256";
 
     public string? WebhookTopicHeaderName => "X-Shopify-Topic";
+
+    public bool CanHandleInventoryWebhook(string? webhookTopic) =>
+        string.Equals(webhookTopic?.Trim(), "inventory_levels/update", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<CanonicalInventoryLevelEvent?> ParseInventoryWebhookAsync(
+        TenantId tenantId,
+        string channelAccountId,
+        ReadOnlyMemory<byte> rawBody,
+        string signatureHeader,
+        string? webhookTopic,
+        CancellationToken ct = default)
+    {
+        var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
+        VerifyWebhookSignature(account, rawBody.Span, signatureHeader);
+
+        // Echo-loop guard (DDIA): only ingest inbound stock updates when this store is configured as PullFromChannel.
+        if (account.GetStockSyncMode() != StockSyncMode.PullFromChannel)
+        {
+            return null;
+        }
+
+        var dto = JsonSerializer.Deserialize(rawBody.Span, ShopifyJsonContext.Default.ShopifyInventoryLevelWebhookDto);
+        if (dto is null || string.IsNullOrWhiteSpace(dto.InventoryItemId) || !dto.Available.HasValue)
+        {
+            return null;
+        }
+
+        // If a specific locationId is configured on the store account, ignore inventory updates for other locations.
+        if (account.Settings is not null &&
+            account.Settings.TryGetValue("locationId", out var configuredLoc) &&
+            !string.IsNullOrWhiteSpace(configuredLoc) &&
+            !string.IsNullOrWhiteSpace(dto.LocationId) &&
+            !string.Equals(configuredLoc.Trim(), dto.LocationId.Trim(), StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var clampedQty = Math.Max(0, dto.Available.Value);
+        var eventId = string.IsNullOrWhiteSpace(dto.UpdatedAt)
+            ? $"{dto.InventoryItemId}:{clampedQty}"
+            : $"{dto.InventoryItemId}:{dto.UpdatedAt.Trim()}";
+
+        return new CanonicalInventoryLevelEvent(
+            tenantId,
+            ChannelId,
+            channelAccountId,
+            dto.InventoryItemId.Trim(),
+            clampedQty,
+            eventId);
+    }
 
     public Task<CanonicalOrderEvent> ParseWebhookAsync(
         TenantId tenantId,
@@ -159,32 +209,7 @@ internal sealed partial class ShopifyChannelAdapter(
         CancellationToken ct = default)
     {
         var account = await configResolver.GetRequiredConfigAsync(tenantId, ChannelId, channelAccountId, ct).ConfigureAwait(false);
-        var signingSecret = !string.IsNullOrWhiteSpace(account.WebhookSecret)
-            ? account.WebhookSecret
-            : account.Secrets?.GetValueOrDefault("clientSecret");
-
-        if (string.IsNullOrWhiteSpace(signingSecret))
-        {
-            throw new UnauthorizedAccessException("Shopify webhook secret is not configured for this store account.");
-        }
-
-        // Shopify signs webhook bodies using Base64-encoded HMAC-SHA256 in X-Shopify-Hmac-Sha256.
-        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), rawBody.Span);
-        byte[] providedHash;
-        try
-        {
-            providedHash = Convert.FromBase64String(signatureHeader.Trim());
-        }
-        catch (FormatException)
-        {
-            throw new UnauthorizedAccessException("Invalid Shopify webhook HMAC signature format.");
-        }
-
-        if (providedHash.Length != expectedHash.Length ||
-            !CryptographicOperations.FixedTimeEquals(providedHash, expectedHash))
-        {
-            throw new UnauthorizedAccessException("Invalid Shopify webhook HMAC signature.");
-        }
+        VerifyWebhookSignature(account, rawBody.Span, signatureHeader);
 
         var dto = JsonSerializer.Deserialize(rawBody.Span, ShopifyJsonContext.Default.ShopifyOrderDto)
             ?? throw new InvalidOperationException("Failed to deserialize Shopify webhook order payload.");
@@ -201,6 +226,36 @@ internal sealed partial class ShopifyChannelAdapter(
         }
 
         return canonical;
+    }
+
+    private static void VerifyWebhookSignature(ChannelAccountConfig account, ReadOnlySpan<byte> rawBody, string signatureHeader)
+    {
+        var signingSecret = !string.IsNullOrWhiteSpace(account.WebhookSecret)
+            ? account.WebhookSecret
+            : account.Secrets?.GetValueOrDefault("clientSecret");
+
+        if (string.IsNullOrWhiteSpace(signingSecret))
+        {
+            throw new UnauthorizedAccessException("Shopify webhook secret is not configured for this store account.");
+        }
+
+        // Shopify signs webhook bodies using Base64-encoded HMAC-SHA256 in X-Shopify-Hmac-Sha256.
+        var expectedHash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), rawBody);
+        byte[] providedHash;
+        try
+        {
+            providedHash = Convert.FromBase64String(signatureHeader.Trim());
+        }
+        catch (FormatException)
+        {
+            throw new UnauthorizedAccessException("Invalid Shopify webhook HMAC signature format.");
+        }
+
+        if (providedHash.Length != expectedHash.Length ||
+            !CryptographicOperations.FixedTimeEquals(providedHash, expectedHash))
+        {
+            throw new UnauthorizedAccessException("Invalid Shopify webhook HMAC signature.");
+        }
     }
 
     public async Task<OrderPollPage> PollOrdersSinceAsync(

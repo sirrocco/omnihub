@@ -54,6 +54,22 @@ internal sealed partial class OutboxStockSyncWorker(
                     var listings = await coreApi.GetListingsForSkuAsync(evt.TenantId, payload.SkuId, stoppingToken).ConfigureAwait(false);
                     foreach (var listing in listings)
                     {
+                        // Echo-loop guard (BaseLinker StockSyncMode): only push stock to PushToChannel accounts.
+                        try
+                        {
+                            var accountCfg = await coreApi.GetRequiredConfigAsync(
+                                evt.TenantId, listing.ChannelId, listing.ChannelAccountId, stoppingToken).ConfigureAwait(false);
+                            if (accountCfg.GetStockSyncMode() != StockSyncMode.PushToChannel)
+                            {
+                                continue;
+                            }
+                        }
+                        catch
+                        {
+                            // Skip accounts without valid config rather than blocking other channels.
+                            continue;
+                        }
+
                         var effectiveQty = listing.PackMultiplier > 1
                             ? payload.AvailableQty / listing.PackMultiplier
                             : payload.AvailableQty;

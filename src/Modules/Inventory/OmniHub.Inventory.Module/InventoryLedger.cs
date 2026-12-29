@@ -905,6 +905,133 @@ internal sealed class InventoryLedger(
                 row.Version);
     }
 
+    public async Task<ReconcileExternalStockResult> ReconcileExternalStockAsync(
+        ReconcileExternalStockCommand command,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
+
+        if (command.ExternalAvailableQty < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(command), "ExternalAvailableQty cannot be negative.");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        await using var tx = await dbRouter.BeginTransactionAsync(command.TenantId, ct).ConfigureAwait(false);
+
+        // Lock Hierarchy Step 1: idempotency_keys
+        if (!await TryClaimIdempotencyKeyAsync(tx, command.TenantId, "RECONCILE_EXTERNAL_STOCK", command.IdempotencyKey, now, ct).ConfigureAwait(false))
+        {
+            var existing = await tx.Connection.QuerySingleOrDefaultAsync<BalanceRow>(
+                new CommandDefinition(
+                    """
+                    SELECT warehouse_id AS WarehouseId, sku_id AS SkuId,
+                           on_hand_qty AS OnHandQty, reserved_qty AS ReservedQty,
+                           available_qty AS AvailableQty, version AS Version
+                    FROM inventory_balances
+                    WHERE tenant_id = @TenantId AND warehouse_id = @WarehouseId AND sku_id = @SkuId;
+                    """,
+                    new { TenantId = command.TenantId.Value, command.WarehouseId, command.SkuId },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReconcileExternalStockResult(false, 0, existing?.OnHandQty ?? 0, existing?.AvailableQty ?? 0);
+        }
+
+        // Lock Hierarchy Step 2: ensure balance row exists and lock FOR UPDATE
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
+                VALUES (@TenantId, @WarehouseId, @SkuId, 0, 0, 0, @Now)
+                ON CONFLICT (tenant_id, warehouse_id, sku_id) DO NOTHING;
+                """,
+                new { TenantId = command.TenantId.Value, command.WarehouseId, command.SkuId, Now = now },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        var current = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                SELECT warehouse_id AS WarehouseId, sku_id AS SkuId,
+                       on_hand_qty AS OnHandQty, reserved_qty AS ReservedQty,
+                       available_qty AS AvailableQty, version AS Version
+                FROM inventory_balances
+                WHERE tenant_id = @TenantId AND warehouse_id = @WarehouseId AND sku_id = @SkuId
+                FOR UPDATE;
+                """,
+                new { TenantId = command.TenantId.Value, command.WarehouseId, command.SkuId },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        // Preserve active OmniHub reservations so CHECK (on_hand_qty >= reserved_qty) is never violated.
+        var desiredOnHand = command.ExternalAvailableQty + current.ReservedQty;
+        var delta = desiredOnHand - current.OnHandQty;
+
+        if (delta == 0)
+        {
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return new ReconcileExternalStockResult(false, 0, current.OnHandQty, current.AvailableQty);
+        }
+
+        var updated = await tx.Connection.QuerySingleAsync<BalanceRow>(
+            new CommandDefinition(
+                """
+                UPDATE inventory_balances
+                SET on_hand_qty = @DesiredOnHand,
+                    version = version + 1,
+                    updated_at = @Now
+                WHERE tenant_id = @TenantId AND warehouse_id = @WarehouseId AND sku_id = @SkuId
+                RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId,
+                          on_hand_qty AS OnHandQty, reserved_qty AS ReservedQty,
+                          available_qty AS AvailableQty, version AS Version;
+                """,
+                new
+                {
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    DesiredOnHand = desiredOnHand,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await tx.Connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO inventory_ledger (
+                    ledger_id, tenant_id, warehouse_id, sku_id, movement_type,
+                    on_hand_delta, reserved_delta, reference_type, reference_id, idempotency_key, created_at
+                )
+                VALUES (
+                    @LedgerId, @TenantId, @WarehouseId, @SkuId, 'ADJUST',
+                    @Delta, 0, @RefType, @ReferenceId, @IdempotencyKey, @Now
+                );
+                """,
+                new
+                {
+                    LedgerId = Guid.CreateVersion7(),
+                    TenantId = command.TenantId.Value,
+                    command.WarehouseId,
+                    command.SkuId,
+                    Delta = delta,
+                    RefType = $"EXT_STOCK:{command.SourceChannelId}:{command.SourceAccountId}",
+                    ReferenceId = command.SkuId,
+                    command.IdempotencyKey,
+                    Now = now,
+                },
+                tx.Transaction,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+        await InsertStockChangedOutboxAsync(tx, command.TenantId, updated, "ADJUST", now, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+
+        return new ReconcileExternalStockResult(true, delta, updated.OnHandQty, updated.AvailableQty);
+    }
+
     public async Task<InventorySummaryDto> GetSummaryAsync(TenantId tenantId, CancellationToken ct = default)
     {
         if (tenantId.IsEmpty)

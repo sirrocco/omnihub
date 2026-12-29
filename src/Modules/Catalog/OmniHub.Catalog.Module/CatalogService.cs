@@ -310,6 +310,44 @@ internal sealed class CatalogService(
         return [.. rows];
     }
 
+    public async Task<ChannelListingDto?> FindListingByExternalIdAsync(
+        TenantId tenantId,
+        string channelId,
+        string channelAccountId,
+        string externalListingId,
+        CancellationToken ct = default)
+    {
+        if (tenantId.IsEmpty || string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(externalListingId))
+        {
+            return null;
+        }
+
+        var normalizedAccount = string.IsNullOrWhiteSpace(channelAccountId) ? "default" : channelAccountId.Trim();
+        await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
+        return await conn.QuerySingleOrDefaultAsync<ChannelListingDto>(
+            new CommandDefinition(
+                """
+                SELECT listing_id AS ListingId, channel_id AS ChannelId, external_listing_id AS ExternalListingId,
+                       external_sku AS ExternalSku, sku_id AS SkuId, pack_multiplier AS PackMultiplier,
+                       price AS Price, currency AS Currency, channel_account_id AS ChannelAccountId
+                FROM catalog_channel_listings
+                WHERE tenant_id = @TenantId
+                  AND channel_id = @ChannelId
+                  AND channel_account_id = @ChannelAccountId
+                  AND external_listing_id = @ExternalListingId
+                  AND active = TRUE
+                LIMIT 1;
+                """,
+                new
+                {
+                    TenantId = tenantId.Value,
+                    ChannelId = channelId.Trim(),
+                    ChannelAccountId = normalizedAccount,
+                    ExternalListingId = externalListingId.Trim(),
+                },
+                cancellationToken: ct)).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<SkuDto>> ListSkusAsync(TenantId tenantId, CancellationToken ct = default)
     {
         if (tenantId.IsEmpty)

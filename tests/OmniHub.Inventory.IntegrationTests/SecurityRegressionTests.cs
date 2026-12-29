@@ -141,6 +141,47 @@ public sealed class SecurityRegressionTests(InventoryPostgresFixture fixture)
         Assert.Equal("shpat_new_secret", resolved.AccessToken);
     }
 
+    [Fact]
+    public async Task ReconcileExternalStock_Preserves_Active_Reservations_And_Is_Idempotent()
+    {
+        var (provider, _, ledger, _) = fixture.CreateScopeWithFakeClock();
+        await using var _ = provider;
+
+        var tenantId = TenantId.New();
+        var warehouseId = Guid.CreateVersion7();
+        var binId = Guid.CreateVersion7();
+        var skuId = Guid.CreateVersion7();
+        var orderId = Guid.CreateVersion7();
+
+        await ledger.ReceiveAsync(new OmniHub.Inventory.Contracts.ReceiveInventoryCommand(
+            tenantId, warehouseId, binId, skuId, 5, 10m, "RON", "recv-ext-1"));
+        var res = await ledger.ReserveAsync(new OmniHub.Inventory.Contracts.ReserveInventoryCommand(
+            tenantId, orderId, warehouseId, "res-ext-1", [new OmniHub.Inventory.Contracts.ReserveLineItem(skuId, 2)]));
+        Assert.True(res.Succeeded);
+
+        // External store reports 10 available -> desired on_hand = 10 + 2 reserved = 12 (delta +7)
+        var up = await ledger.ReconcileExternalStockAsync(new OmniHub.Inventory.Contracts.ReconcileExternalStockCommand(
+            tenantId, warehouseId, skuId, ExternalAvailableQty: 10, "shopify", "zola", "ext-stock-1"));
+        Assert.True(up.Changed);
+        Assert.Equal(7, up.OnHandDelta);
+        Assert.Equal(12, up.NewOnHandQty);
+        Assert.Equal(10, up.NewAvailableQty);
+
+        // Idempotent replay with same key is a clean no-op
+        var replay = await ledger.ReconcileExternalStockAsync(new OmniHub.Inventory.Contracts.ReconcileExternalStockCommand(
+            tenantId, warehouseId, skuId, ExternalAvailableQty: 10, "shopify", "zola", "ext-stock-1"));
+        Assert.False(replay.Changed);
+        Assert.Equal(0, replay.OnHandDelta);
+
+        // External store drops to 0 available -> preserves 2 reserved (on_hand = 2, available = 0)
+        var down = await ledger.ReconcileExternalStockAsync(new OmniHub.Inventory.Contracts.ReconcileExternalStockCommand(
+            tenantId, warehouseId, skuId, ExternalAvailableQty: 0, "shopify", "zola", "ext-stock-2"));
+        Assert.True(down.Changed);
+        Assert.Equal(-10, down.OnHandDelta);
+        Assert.Equal(2, down.NewOnHandQty);
+        Assert.Equal(0, down.NewAvailableQty);
+    }
+
     private ServiceProvider BuildIntegrationsProviderWithEphemeralKey()
     {
         var config = new ConfigurationBuilder()
