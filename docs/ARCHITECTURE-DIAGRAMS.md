@@ -1,6 +1,8 @@
 # OmniHub — Architectural Flow Diagrams
 
-Visual reference of OmniHub's core runtime flows across ADRs 001–006.
+> **Interactive Explorer:** Open [architecture-explorer.html](architecture-explorer.html) in your browser for a clickable, step-by-step visual map of every project, module, PostgreSQL table, and runtime data flow.
+>
+> Grounded in ADRs [001](adr/ADR-001-modular-monolith.md)–[006](adr/ADR-006-frontend-tenant-routing.md). Keep this document and `architecture-explorer.html` updated whenever modules, connectors, or infrastructure wiring change.
 
 ---
 
@@ -8,39 +10,130 @@ Visual reference of OmniHub's core runtime flows across ADRs 001–006.
 
 ```mermaid
 flowchart LR
-    Browser["Browser SPA ({slug}.omnihub.com)"] --> Edge["OmniHub.EdgeProxy (YARP BFF)"]
-    Edge -->|"Validate Cookie + Resolve Cell"| Api["OmniHub.Api (Modular Monolith)"]
+    Browser["Angular SPA\n(omnihub-web · {slug}.omnihub.com)"]
+    Edge["OmniHub.EdgeProxy\n(YARP BFF · :5000)"]
+    Api["OmniHub.Api\n(Modular Monolith · :5001)"]
+
+    Browser -->|"HTTPS + HttpOnly Cookie\n(Dev: ng proxy -> :5001)"| Edge
+    Edge -->|"HMAC-Signed X-Tenant-Id\n+ X-Tenant-Slug"| Api
 
     subgraph ApiModules["OmniHub.Api Bounded Contexts"]
-        CP["ControlPlane.Module"]
-        CAT["Catalog.Module"]
-        INV["Inventory.Module"]
-        ORD["Orders.Module"]
-        AUT["Automation.Module"]
-        INVG["Invoicing.Module"]
-        HUB["SignalR OperationsHub"]
+        CP["ControlPlane.Module\n(Tenants, Users, ExecutionMode,\nDataProtection Keys)"]
+        CAT["Catalog.Module\n(SKUs, Bundles, Channel Listings)"]
+        INV["Inventory.Module\n(Balances, Reservations,\nFIFO/FEFO Ledger, Outbox)"]
+        ORD["Orders.Module\n(Intake, Picking, RMA)"]
+        INT["Integrations.Module\n(Channel Accounts, Encrypted Creds,\nSync Jobs)"]
+        AUT["Automation.Module\n(IF/THEN Rules, Execution Log)"]
+        INVG["Invoicing.Module\n(Tenant-Scoped Counters, Invoices)"]
+        HUB["SignalR OperationsHub\n(/hubs/operations)"]
+        IWE["InternalWorkerEndpoints\n(/internal/worker/*)"]
     end
 
     Api --> ApiModules
-    CP --> PGCP[("PostgreSQL: control_plane.*")]
-    CAT & INV & ORD & AUT & INVG -->|"ITenantDbRouter (shared-1)"| PGDP[("PostgreSQL: Data Plane + outbox_events")]
 
-    PGDP -->|"Outbox / CDC Relay"| Valkey[("Valkey Coalescing Queues")]
-    Valkey --> Worker["OmniHub.ConnectorWorker"]
+    CP --> PGCP[("PostgreSQL 16\ncontrol_plane.*")]
+    CAT & INV & ORD & INT & AUT & INVG -->|"ITenantDbRouter (shared-1)\nNpgsql hidden in Platform.Data"| PGDP[("PostgreSQL 16\nData Plane + outbox_events")]
 
-    subgraph Connectors["Isolated Connectors (Zero DB Access)"]
-        VND["Vendure (Webstore + GraphQL)"]
-        SBX["Sandbox / Allegro / Shopify"]
-        CAR["InPost / DPD / Carrier Gateways"]
+    subgraph WorkerHost["OmniHub.ConnectorWorker (:5002 · Zero DB Access)"]
+        WH["Webhook Receiver\n(/webhooks/{ch}/{tid}/{acct})"]
+        SJW["SyncJobWorker\n(Polls every 2s)"]
+        OSW["OutboxStockSyncWorker\n(Polls every 3s)"]
+        COAL["StockSyncCoalescer\n(In-Memory Today)"]
     end
 
-    Worker --> Connectors
-    Connectors -->|"Webhooks / Polling"| Api
+    IWE <-->|"HTTPS + X-OmniHub-Worker-Key"| WorkerHost
+    OSW --> COAL
+    COAL -.->|"Planned (ADR-004):\nDistributed Debounce Queue"| Valkey[("Valkey 8 (:6379)\nProvisioned · Not Yet Wired")]
+
+    subgraph Connectors["Isolated Connectors (Connectors.Sdk)"]
+        SHP["Shopify\n(REST + Webhooks)"]
+        VND["Vendure\n(GraphQL + Webhooks)"]
+        SBX["Sandbox\n(Mock Marketplace + Carrier)"]
+    end
+
+    WorkerHost --> Connectors
+    Edge -->|"POST /webhooks/*"| WH
+    Connectors <-->|"Polly v8 Read / SideEffect\n+ Per-Tenant Rate Limits"| Ext["External Marketplaces\n& Couriers"]
+    Api -.->|"OTLP gRPC (:4317)"| Aspire["Aspire Dashboard (:18888)"]
 ```
 
 ---
 
-## 2. Order Intake, Bundle Expansion & Exception Queues (ADR-001, ADR-002)
+## 2. Project & PostgreSQL Ownership Map
+
+Every bounded context is split into `*.Contracts` (public interfaces/DTOs) and `*.Module` (all implementations `internal` except one public registration class). Enforced by `OmniHub.ArchTests`.
+
+| Layer | Project | Responsibility | Owned PostgreSQL Tables |
+|---|---|---|---|
+| **Frontend** | `src/Web/omnihub-web` | Angular SPA (Orders, Packing Station, Catalog, Inventory, Integrations, Automations) | — |
+| **Edge / BFF** | `src/Host/OmniHub.EdgeProxy` | Subdomain routing, `HttpOnly` BFF cookie auth, strips untrusted headers, HMAC-signs `X-Tenant-Id` | — |
+| **Core Host** | `src/Host/OmniHub.Api` | Minimal API composition root, SignalR `OperationsHub`, `InternalWorkerEndpoints`, Scalar OpenAPI, OTel | — |
+| **Worker Host** | `src/Host/OmniHub.ConnectorWorker` | Stateless webhook receiver, `SyncJobWorker`, `OutboxStockSyncWorker`, `StockSyncCoalescer` | **None** (HTTP-only via `CoreApiClient`) |
+| **Control Plane** | `ControlPlane.Contracts` / `.Module` | Tenants, slugs, `cell_id`, `execution_mode` (`Shadow`/`Live`), users, DataProtection XML ring | `control_plane.tenants`, `control_plane.users`, `control_plane.data_protection_keys` |
+| **Catalog (PIM)** | `Catalog.Contracts` / `.Module` | Master SKUs, 1-level bundles, channel listing mappings & pack multipliers | `catalog_skus`, `catalog_bundle_components`, `catalog_channel_listings` |
+| **Inventory (WMS)** | `Inventory.Contracts` / `.Module` | ACID balances, reservations, FIFO/FEFO cost layers, immutable ledger, transactional outbox | `idempotency_keys`, `inventory_balances`, `inventory_reservations`, `inventory_cost_layers`, `inventory_ledger`, `outbox_events` |
+| **Orders (OMS)** | `Orders.Contracts` / `.Module` | Idempotent order intake, resolved leaf lines, pick commits, cancellations, returns (RMA) | `orders`, `order_lines`, `order_resolved_lines`, `order_pick_commits` |
+| **Integrations** | `Integrations.Contracts` / `.Module` | Channel account onboarding, encrypted secrets (DataProtection), listing/order sync job queue | `channel_accounts`, `integration_sync_jobs` |
+| **Automation** | `Automation.Contracts` / `.Module` | Custom order statuses, `IF/THEN` rules with loop guard (`hopCount < 5`), execution audit log | `automation_custom_statuses`, `automation_rules`, `automation_execution_log` |
+| **Invoicing** | `Invoicing.Contracts` / `.Module` | Gapless tenant-scoped invoice number counters and issued invoices | `invoicing_counters`, `invoicing_invoices` |
+| **Platform** | `Platform.Abstractions` / `.Data` / `.Messaging` | `TenantId`, `ITenantDbRouter` (hides `Npgsql` via `PrivateAssets="all"`), DbUp migrator, messaging primitives | — |
+| **Connectors** | `Connectors.Sdk`, `.Shopify`, `.Vendure`, `.Sandbox` | Canonical `IOrderProvider`, `IListingPublisher`, `IListingCatalogProvider`, `ICarrierGateway`, split Polly v8 pipelines | **None** |
+
+---
+
+## 3. Worker Sync, Webhooks & Outbox Relay (`OmniHub.Api` ↔ `OmniHub.ConnectorWorker`)
+
+`OmniHub.ConnectorWorker` never connects to PostgreSQL directly. All state reads/writes flow through authenticated `/internal/worker/*` HTTP endpoints on `OmniHub.Api`.
+
+```mermaid
+sequenceDiagram
+    participant Ext as Marketplace (Shopify / Vendure)
+    participant Worker as OmniHub.ConnectorWorker
+    participant Api as OmniHub.Api (/internal/worker/*)
+    participant DB as PostgreSQL (Data Plane)
+    participant UI as Angular SPA (SignalR)
+
+    rect rgb(235, 245, 255)
+        Note over Ext,UI: Flow A — Inbound Webhook
+        Ext->>Worker: POST /webhooks/{channel}/{tenantId}/{accountId}
+        Worker->>Api: GET /internal/worker/accounts/{tid}/{ch}/{acct}
+        Api-->>Worker: Resolved credentials + webhookSecret
+        Worker->>Worker: Verify HMAC (FixedTimeEquals) & parse order
+        Worker->>Api: POST /internal/worker/orders/ingest
+        Api->>DB: IngestOrder -> Catalog -> Inventory Reserve
+    end
+
+    rect rgb(240, 252, 240)
+        Note over Ext,UI: Flow B — Background Listing / Order Sync Job
+        Worker->>Api: POST /internal/worker/sync-jobs/claim (every 2s)
+        Api->>DB: Claim next PENDING row in integration_sync_jobs
+        Api-->>Worker: ClaimedSyncJobDto
+        loop Paginated Fetch (up to 200 pages)
+            Worker->>Ext: FetchListingsPageAsync / FetchOrdersAsync
+            Worker->>Api: Import listings or ingest orders
+            Worker->>Api: PUT /internal/worker/sync-jobs/{tid}/{jobId}/progress
+            Api->>UI: SignalR "ListingSyncProgress" (tenant:{tid})
+        end
+    end
+
+    rect rgb(255, 248, 235)
+        Note over Ext,UI: Flow C — Outbound Stock Sync (Shadow-Safe)
+        Worker->>Api: POST /internal/worker/outbox/fetch (every 3s)
+        Api->>DB: Read unpublished StockChanged from outbox_events
+        Worker->>Api: GET listings for SKU + GET tenant execution-mode
+        Worker->>Worker: StockSyncCoalescer (latest version wins per listing)
+        alt Tenant ExecutionMode == Shadow
+            Worker->>Worker: Intercept & log PushStock (Zero external writes)
+        else Tenant ExecutionMode == Live
+            Worker->>Ext: PushStockAsync (rate-limited per tenant)
+        end
+        Worker->>Api: POST /internal/worker/outbox/ack
+    end
+```
+
+---
+
+## 4. Order Intake, Bundle Expansion & Exception Queues (ADR-001, ADR-002)
 
 ```mermaid
 sequenceDiagram
@@ -80,7 +173,7 @@ sequenceDiagram
 
 ---
 
-## 3. Inventory Ledger 4-Step Lock Hierarchy & Transactional Outbox (ADR-002)
+## 5. Inventory Ledger 4-Step Lock Hierarchy & Transactional Outbox (ADR-002)
 
 ```mermaid
 flowchart TD
@@ -102,7 +195,7 @@ flowchart TD
 
 ---
 
-## 4. Shipping Label Creation: Direct Courier vs. Webstore-Issued & Timeout Reconciliation (ADR-003)
+## 6. Shipping Label Creation & Timeout Reconciliation (ADR-003)
 
 ```mermaid
 sequenceDiagram
@@ -147,25 +240,33 @@ sequenceDiagram
 
 ---
 
-## 5. Flash-Sale Outbound Stock Coalescing & Derived Projections (ADR-004)
+## 7. Valkey & Derived Data Sync — Current vs. Target State (ADR-004)
+
+| Component | Current State (Implemented) | Target State (ADR-004 / Scale) |
+|---|---|---|
+| **Stock Coalescing** | In-memory `StockSyncCoalescer` (`ConcurrentDictionary`) inside a single `OmniHub.ConnectorWorker` process, keyed by `stock:{tenantId}:{channelId}:{accountId}:{listingId}` | **Valkey 8** distributed coalescing queues with 2–5s debounce window so multiple `ConnectorWorker` replicas collapse flash-sale bursts safely |
+| **Per-Tenant Rate Limiting** | In-memory `PartitionedRateLimiter` per connector (`ShopifyRateLimiter`, `VendureRateLimiter`, `SandboxRateLimiter`) | Distributed fair-scheduled per-`(tenant_id, channel_id)` token buckets backed by Valkey |
+| **Derived Search & Analytics** | Direct PostgreSQL queries on `shared-1` | Async outbox projections to **Meilisearch / OpenSearch** (order/catalog search) and **ClickHouse** (BI analytics) |
 
 ```mermaid
 flowchart LR
-    Burst["Flash Sale: 10 StockChanged Events in 2s (v1..v10)"] --> Outbox[("outbox_events")]
-    Outbox --> Relay["Outbox Relay"]
+    Burst["Flash Sale: 10 StockChanged Events in 2s (v1..v10)"] --> Outbox[("PostgreSQL\noutbox_events")]
+    Outbox --> Relay["OutboxStockSyncWorker\n(Polls every 3s)"]
 
-    Relay --> Coalesce["Per-(tenant_id, channel_id) Coalescer (Latest Version Wins)"]
-    Coalesce -->|"1 Single Call (v10 qty)"| RateLimit["Per-Tenant PartitionedRateLimiter"]
-    RateLimit -->|"PushStockAsync"| Market["Marketplace / Vendure API"]
+    Relay --> Coalesce["StockSyncCoalescer\nToday: In-Memory ConcurrentDictionary\nTarget: Valkey 8 Distributed Queue"]
+    Coalesce -->|"1 Single Call (v10 qty)"| Mode{"ExecutionMode?"}
+    Mode -->|"Shadow"| Log["Intercept & Audit Log"]
+    Mode -->|"Live"| RateLimit["Per-Tenant PartitionedRateLimiter"]
+    RateLimit -->|"PushStockAsync"| Market["Shopify / Vendure / Marketplace API"]
     Market -->|"410 Gone / ENTITY_NOT_FOUND"| Ended["AlreadyEnded (Clean No-Op)"]
 
-    Relay -->|"Async Projection"| Search[("Meilisearch / OpenSearch (Post-MVP)")]
-    Relay -->|"Async Projection"| Olap[("ClickHouse Analytics (Post-MVP)")]
+    Relay -.->|"Planned Async Projection"| Search[("Meilisearch / OpenSearch")]
+    Relay -.->|"Planned Async Projection"| Olap[("ClickHouse Analytics")]
 ```
 
 ---
 
-## 6. Order Lifecycle & Returns State Machine
+## 8. Order Lifecycle & Returns State Machine
 
 ```mermaid
 stateDiagram-v2

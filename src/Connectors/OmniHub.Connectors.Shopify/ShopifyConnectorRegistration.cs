@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http.Resilience;
 using OmniHub.Connectors.Sdk;
+using Polly;
 
 namespace OmniHub.Connectors.Shopify;
 
@@ -37,11 +38,16 @@ public static class ShopifyConnectorRegistration
         });
 
         // ADR-003: Zero automatic retries on non-idempotent side-effect endpoints (e.g. POST fulfillments).
-        sideEffectBuilder.AddStandardResilienceHandler(options =>
+        sideEffectBuilder.AddResilienceHandler("shopify-side-effect", builder =>
         {
-            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
-            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(15);
-            options.Retry.MaxRetryAttempts = 0;
+            builder.AddTimeout(TimeSpan.FromSeconds(15));
+            builder.AddCircuitBreaker(new HttpCircuitBreakerStrategyOptions
+            {
+                FailureRatio = 0.5,
+                SamplingDuration = TimeSpan.FromSeconds(30),
+                MinimumThroughput = 10,
+                BreakDuration = TimeSpan.FromSeconds(30),
+            });
         });
 
         services.AddScoped<ShopifyChannelAdapter>();

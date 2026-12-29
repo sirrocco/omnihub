@@ -1,0 +1,1363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniHub — Interactive Architecture Explorer</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121933;
+      --surface-2: #182244;
+      --border: #26335e;
+      --border-strong: #3d5291;
+      --text: #e8eefc;
+      --muted: #9aa8cc;
+      --accent: #60a5fa;
+      --accent-glow: rgba(96, 165, 250, 0.25);
+      --green: #34d399;
+      --amber: #fbbf24;
+      --purple: #a78bfa;
+      --rose: #fb7185;
+      --cyan: #22d3ee;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand .sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      background: var(--bg);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .tab {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab:hover { color: var(--text); }
+    .tab.active {
+      background: var(--surface-2);
+      color: var(--text);
+      box-shadow: 0 0 0 1px var(--border-strong);
+    }
+
+    .legend {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 5px;
+    }
+    .dot.live { background: var(--green); }
+    .dot.partial { background: var(--amber); }
+    .dot.planned { background: var(--purple); }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      min-height: 0;
+    }
+    @media (max-width: 1080px) {
+      main { grid-template-columns: 1fr; }
+      aside { border-left: none; border-top: 1px solid var(--border); }
+    }
+
+    .workspace {
+      padding: 18px 20px 32px;
+      overflow-y: auto;
+    }
+
+    /* Flow bar */
+    .flow-bar {
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+    }
+    .flow-bar.visible { display: flex; }
+    .flow-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .flow-pill {
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .flow-pill.active {
+      background: rgba(96, 165, 250, 0.16);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .stepper {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .step-info {
+      flex: 1;
+      min-width: 260px;
+    }
+    .step-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .step-desc {
+      font-size: 13px;
+      color: var(--text);
+      margin-top: 3px;
+    }
+    .step-controls {
+      display: flex;
+      gap: 6px;
+    }
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn.primary {
+      background: rgba(96, 165, 250, 0.2);
+      border-color: var(--accent);
+      color: #dbeafe;
+    }
+
+    /* Layer filter */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+      align-items: center;
+    }
+    .search-input {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 13px;
+      width: 240px;
+    }
+    .search-input:focus { outline: none; border-color: var(--accent); }
+
+    /* Topology Grid */
+    .tier {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: rgba(18, 25, 51, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .tier-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .tier-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    .tier-note {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .nodes {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+      gap: 10px;
+    }
+    .node {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+      position: relative;
+    }
+    .node:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .node.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-glow);
+      background: var(--surface-2);
+    }
+    .node.connected {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.25);
+    }
+    .node.flow-active {
+      border-color: var(--green);
+      box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.3);
+      background: rgba(52, 211, 153, 0.09);
+    }
+    .node.dimmed {
+      opacity: 0.28;
+    }
+    .node-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .node-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .badge.live { background: rgba(52, 211, 153, 0.15); color: var(--green); }
+    .badge.partial { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
+    .badge.planned { background: rgba(167, 139, 250, 0.16); color: var(--purple); }
+    .node-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .node-meta {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--cyan);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Tables view */
+    .tables-view { display: none; }
+    .tables-view.visible { display: block; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: var(--surface-2);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      background: rgba(96, 165, 250, 0.1);
+      color: #bfdbfe;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* Inspector */
+    aside {
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      padding: 18px;
+      overflow-y: auto;
+    }
+    .inspector-empty {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 16px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+    }
+    .ins-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0 0 6px;
+    }
+    .ins-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .ins-section {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .ins-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .ins-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+    }
+    .ins-list li { margin-bottom: 4px; }
+    .conn-chip {
+      display: inline-block;
+      margin: 3px 4px 3px 0;
+      padding: 4px 8px;
+      font-size: 12px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .conn-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .conn-reason {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>OmniHub — Interactive Architecture Explorer</h1>
+        <div class="sub">Living visual map of modules, workers, PostgreSQL tables, and Valkey (keep updated with docs/ARCHITECTURE-DIAGRAMS.md)</div>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab active" data-mode="map">System Map</button>
+      <button class="tab" data-mode="flows">Interactive Flows</button>
+      <button class="tab" data-mode="tables">PostgreSQL Ownership</button>
+    </div>
+    <div class="legend">
+      <span><span class="dot live"></span>Live</span>
+      <span><span class="dot partial"></span>In-Memory (Valkey Planned)</span>
+      <span><span class="dot planned"></span>Provisioned / Planned</span>
+    </div>
+  </header>
+
+  <main>
+    <div class="workspace">
+      <div id="flowBar" class="flow-bar">
+        <div id="flowPills" class="flow-pills"></div>
+        <div class="stepper">
+          <div class="step-info">
+            <div id="stepTitle" class="step-title"></div>
+            <div id="stepDesc" class="step-desc"></div>
+          </div>
+          <div class="step-controls">
+            <button id="prevStep" class="btn">← Prev</button>
+            <button id="nextStep" class="btn primary">Next →</button>
+            <button id="playFlow" class="btn">▶ Auto</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="mapContainer">
+        <div class="filter-bar">
+          <input id="searchInput" class="search-input" type="search" placeholder="Filter components, tables, or projects..." />
+          <button id="clearSelection" class="btn">Clear Highlight</button>
+        </div>
+        <div id="tiersRoot"></div>
+      </div>
+
+      <div id="tablesContainer" class="tables-view">
+        <div class="filter-bar">
+          <input id="tableSearch" class="search-input" type="search" placeholder="Filter table or module..." />
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Table</th>
+              <th>Schema</th>
+              <th>Owning Module</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody id="tablesBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <aside id="inspector">
+      <div class="inspector-empty">
+        Click any component on the map to inspect its responsibilities, projects, PostgreSQL tables, invariants, and connections — or switch to <strong>Interactive Flows</strong> to step through live runtime paths.
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    // =========================================================================
+    // SINGLE SOURCE OF TRUTH FOR THE INTERACTIVE ARCHITECTURE EXPLORER
+    // Update this object whenever modules, connectors, tables, or flows change.
+    // =========================================================================
+    const ARCHITECTURE = {
+      tiers: [
+        {
+          id: "frontend",
+          title: "1. Client & Edge BFF (Subdomain Tenant Routing · ADR-006)",
+          note: "Browser auth terminates at EdgeProxy via HttpOnly cookies — zero tokens in localStorage",
+          nodes: ["web", "edgeproxy"]
+        },
+        {
+          id: "api",
+          title: "2. OmniHub.Api — Modular Monolith Core (:5001 · ADR-001)",
+          note: "Single ACID consistency boundary; modules only reference sibling *.Contracts",
+          nodes: ["api-host", "controlplane", "catalog", "inventory", "orders", "integrations", "automation", "invoicing"]
+        },
+        {
+          id: "platform",
+          title: "3. Shared Platform Libraries (Zero Business Logic)",
+          note: "Hides Npgsql (PrivateAssets=all) & enforces ITenantDbRouter cell routing (ADR-005)",
+          nodes: ["platform-abstractions", "platform-data", "platform-messaging"]
+        },
+        {
+          id: "worker",
+          title: "4. OmniHub.ConnectorWorker (:5002) & Isolated Connectors (Zero DB Access · ADR-003)",
+          note: "Communicates with OmniHub.Api strictly via /internal/worker/* HTTPS + X-OmniHub-Worker-Key",
+          nodes: ["worker-host", "coalescer", "connectors-sdk", "conn-shopify", "conn-vendure", "conn-sandbox"]
+        },
+        {
+          id: "infra",
+          title: "5. Infrastructure, Storage & Observability",
+          note: "PostgreSQL 16 (logical WAL), Valkey 8 (provisioned), Aspire OTel Dashboard, pgAdmin",
+          nodes: ["pg-control", "pg-data", "valkey", "aspire", "pgadmin"]
+        }
+      ],
+
+      nodes: {
+        "web": {
+          name: "omnihub-web (Angular SPA)",
+          status: "live",
+          port: "http://localhost:4200",
+          summary: "Standalone Angular SPA (Signals, strict TS) routed per tenant at {slug}.omnihub.com (or {slug}.localhost:4200 locally).",
+          projects: ["src/Web/omnihub-web"],
+          responsibilities: [
+            "Feature pages: Orders, Packing Station, Catalog, Inventory, Integrations, Automations.",
+            "Dev proxy (proxy.conf.json) forwards /api and /hubs to OmniHub.Api (:5001).",
+            "Subscribes to SignalR OperationsHub for live ListingSyncProgress and packing updates."
+          ],
+          invariants: [
+            "Never stores OAuth/JWT tokens in localStorage or sessionStorage.",
+            "Packing Station renders UncertainTimeout as a locked 'Reconciling...' state."
+          ],
+          tables: []
+        },
+        "edgeproxy": {
+          name: "OmniHub.EdgeProxy (YARP BFF)",
+          status: "live",
+          port: "https://localhost:5000",
+          summary: "Reverse proxy & Backend-for-Frontend that resolves {slug} -> TenantId, verifies BFF cookies, and routes /api, /hubs, and /webhooks.",
+          projects: ["src/Host/OmniHub.EdgeProxy"],
+          responsibilities: [
+            "Strips untrusted client-supplied X-Tenant-Id, X-OmniHub-Edge-Sig, and worker/admin headers.",
+            "Stamps HMAC-SHA256 signed X-Tenant-Id + X-Tenant-Slug + timestamp on proxied API requests.",
+            "Forwards /webhooks/* directly to OmniHub.ConnectorWorker (:5002)."
+          ],
+          invariants: [
+            "Fail-closed: never trusts the Host header without verified tenant membership.",
+            "Ready to route dedicated whale tenants to separate cells via control_plane.tenants.cell_id."
+          ],
+          tables: []
+        },
+        "api-host": {
+          name: "OmniHub.Api (Host & Hubs)",
+          status: "live",
+          port: "https://localhost:5001",
+          summary: "Minimal API composition root hosting all 7 modules, SignalR OperationsHub, InternalWorkerEndpoints, Scalar docs, and OpenTelemetry.",
+          projects: ["src/Host/OmniHub.Api"],
+          responsibilities: [
+            "Verifies EdgeProxy HMAC signature (or Dev opt-in header) into scoped ITenantContext.",
+            "Hosts /internal/worker/* endpoints authenticated by X-OmniHub-Worker-Key.",
+            "Runs DbUp migrations on startup when Database:AutoMigrate=true.",
+            "Broadcasts tenant-scoped SignalR events via OperationsHub (server-resolved tenant group)."
+          ],
+          invariants: [
+            "Zero stack traces or SQL internals in HTTP ProblemDetails errors.",
+            "SignalR group membership binds strictly from ITenantContext, never client arguments."
+          ],
+          tables: []
+        },
+        "controlplane": {
+          name: "ControlPlane.Module",
+          status: "live",
+          port: "control_plane.*",
+          summary: "Manages tenants, mutable slugs, cell_id routing, Shadow/Live execution mode, users, and PostgreSQL-backed DataProtection keys.",
+          projects: ["OmniHub.ControlPlane.Contracts", "OmniHub.ControlPlane.Module"],
+          responsibilities: [
+            "Maps tenant slug -> immutable TenantId (UUIDv7) and cell_id ('shared-1').",
+            "Controls ExecutionMode (Shadow vs. Live) per tenant to prevent accidental external writes during onboarding.",
+            "Persists ASP.NET Core DataProtection XML keys in PostgreSQL for encrypting connector secrets."
+          ],
+          invariants: [
+            "Zero foreign keys between control_plane.* and data-plane tables (ADR-005).",
+            "ControlPlane.Module cannot reference any data-plane module or connector."
+          ],
+          tables: ["control_plane.tenants", "control_plane.users", "control_plane.data_protection_keys"]
+        },
+        "catalog": {
+          name: "Catalog.Module (PIM)",
+          status: "live",
+          port: "public.*",
+          summary: "Master SKU registry, 1-level bundle/kit definitions, and cross-channel listing mappings with pack multipliers.",
+          projects: ["OmniHub.Catalog.Contracts", "OmniHub.Catalog.Module"],
+          responsibilities: [
+            "Resolves external channel SKUs into leaf internal SKUs (expanding bundles and pack multipliers).",
+            "Stores channel listing mappings so OutboxStockSyncWorker knows which external listings to update when SKU stock changes.",
+            "Supports auto-importing listings and creating missing master SKUs during SyncJobWorker runs."
+          ],
+          invariants: [
+            "Every table carries direct tenant_id UUID NOT NULL and UUIDv7 primary keys."
+          ],
+          tables: ["catalog_skus", "catalog_bundle_components", "catalog_channel_listings"]
+        },
+        "inventory": {
+          name: "Inventory.Module (WMS Ledger)",
+          status: "live",
+          port: "public.*",
+          summary: "ACID stock ledger with 4-step deterministic locking, FIFO/FEFO cost layers, idempotency keys, and transactional outbox.",
+          projects: ["OmniHub.Inventory.Contracts", "OmniHub.Inventory.Module"],
+          responsibilities: [
+            "Handles Receive, Reserve, Release, CommitPick, Adjust, and Return commands in <5ms ACID transactions.",
+            "Appends immutable inventory_ledger rows and writes StockChanged events to outbox_events in the same commit.",
+            "Exposes IOutboxRelayStore so OmniHub.ConnectorWorker can fetch & ack unpublished stock events."
+          ],
+          invariants: [
+            "Strict 4-step lock order: idempotency_keys -> inventory_balances (sorted ASC) -> inventory_reservations -> inventory_cost_layers.",
+            "Zero external HTTP calls inside DB transactions; CHECK constraints prevent negative stock."
+          ],
+          tables: ["idempotency_keys", "inventory_balances", "inventory_reservations", "inventory_cost_layers", "inventory_ledger", "outbox_events"]
+        },
+        "orders": {
+          name: "Orders.Module (OMS)",
+          status: "live",
+          port: "public.*",
+          summary: "Idempotent multi-channel order intake, bundle resolution orchestration, exception queues (UNMAPPED/BACKORDERED), picking, and RMA.",
+          projects: ["OmniHub.Orders.Contracts", "OmniHub.Orders.Module"],
+          responsibilities: [
+            "Never drops an order: persists raw order_lines even if SKUs are unmapped or out of stock.",
+            "Orchestrates Catalog resolution -> Inventory atomic reservation -> Automation triggers.",
+            "Tracks pick commits, cancellations (releasing stock), and sellable/damaged returns."
+          ],
+          invariants: [
+            "Idempotent intake via UNIQUE(tenant_id, channel_id, external_order_id).",
+            "Communicates with Catalog/Inventory/Automation strictly through *.Contracts."
+          ],
+          tables: ["orders", "order_lines", "order_resolved_lines", "order_pick_commits"]
+        },
+        "integrations": {
+          name: "Integrations.Module",
+          status: "live",
+          port: "public.*",
+          summary: "Stores connected marketplace/courier accounts, DataProtection-encrypted credentials, and the integration_sync_jobs queue.",
+          projects: ["OmniHub.Integrations.Contracts", "OmniHub.Integrations.Module"],
+          responsibilities: [
+            "Encrypts API tokens, client secrets, and webhook secrets at rest via DataProtection.",
+            "Queues LISTING_SYNC and ORDER_SYNC jobs claimed by OmniHub.ConnectorWorker.",
+            "Tracks sync job progress, counts, and unmatched listing samples."
+          ],
+          invariants: [
+            "Never returns raw secrets to browser clients or logs them in OpenTelemetry."
+          ],
+          tables: ["channel_accounts", "integration_sync_jobs"]
+        },
+        "automation": {
+          name: "Automation.Module",
+          status: "live",
+          port: "public.*",
+          summary: "Event-driven IF/THEN workflow rules, custom order statuses, and partitioned execution audit log.",
+          projects: ["OmniHub.Automation.Contracts", "OmniHub.Automation.Module"],
+          responsibilities: [
+            "Evaluates tenant-configured rules on triggers like OrderReserved.",
+            "Records immutable execution traces in automation_execution_log."
+          ],
+          invariants: [
+            "Hard loop guard: halts recursive rule chains at hopCount >= 5."
+          ],
+          tables: ["automation_custom_statuses", "automation_rules", "automation_execution_log"]
+        },
+        "invoicing": {
+          name: "Invoicing.Module",
+          status: "live",
+          port: "public.*",
+          summary: "Gapless tenant-scoped invoice numbering counters and issued invoice records.",
+          projects: ["OmniHub.Invoicing.Contracts", "OmniHub.Invoicing.Module"],
+          responsibilities: [
+            "Generates sequential human-facing invoice numbers scoped per tenant (never global SERIAL)."
+          ],
+          invariants: [
+            "Cell-ready: tenant-scoped counters migrate cleanly without sequence collisions."
+          ],
+          tables: ["invoicing_counters", "invoicing_invoices"]
+        },
+        "platform-abstractions": {
+          name: "Platform.Abstractions",
+          status: "live",
+          port: "Library",
+          summary: "Core domain primitives (TenantId, ITenantContext, ITenantStorageRouter, OutboundUrlValidator) shared across all layers.",
+          projects: ["src/Platform/OmniHub.Platform.Abstractions"],
+          responsibilities: [
+            "Defines TenantId value object and SSRF-safe OutboundUrlValidator (blocks private/loopback/metadata IPs in prod)."
+          ],
+          invariants: ["Zero external package bloat; referenced by *.Contracts and Connectors.*."],
+          tables: []
+        },
+        "platform-data": {
+          name: "Platform.Data",
+          status: "live",
+          port: "Library",
+          summary: "Owns Npgsql (PrivateAssets='all'), ITenantDbRouter, StaticSingleCellResolver, and DbUpDatabaseMigrator.",
+          projects: ["src/Platform/OmniHub.Platform.Data"],
+          responsibilities: [
+            "Routes every module DB call to the tenant's cell connection pool ('shared-1' today).",
+            "Runs embedded SQL migrations separately for ControlPlane and DataPlane."
+          ],
+          invariants: ["Modules can never instantiate NpgsqlConnection or inject NpgsqlDataSource directly."],
+          tables: []
+        },
+        "platform-messaging": {
+          name: "Platform.Messaging",
+          status: "live",
+          port: "Library",
+          summary: "Messaging abstractions and DI registration hook for future Wolverine / NATS JetStream integration.",
+          projects: ["src/Platform/OmniHub.Platform.Messaging"],
+          responsibilities: ["Provides shared messaging registration for Api and ConnectorWorker."],
+          invariants: ["Keeps transport concerns out of domain modules."],
+          tables: []
+        },
+        "worker-host": {
+          name: "OmniHub.ConnectorWorker",
+          status: "live",
+          port: "http://localhost:5002",
+          summary: "Stateless integration worker fleet hosting webhook endpoints, SyncJobWorker (2s poll), and OutboxStockSyncWorker (3s poll).",
+          projects: ["src/Host/OmniHub.ConnectorWorker"],
+          responsibilities: [
+            "Receives external webhooks at /webhooks/{channel}/{tenantId}/{accountId}, verifies HMAC, and ingests orders via CoreApiClient.",
+            "SyncJobWorker claims LISTING_SYNC & ORDER_SYNC jobs from OmniHub.Api and streams progress updates.",
+            "OutboxStockSyncWorker fetches StockChanged outbox events, enforces Shadow Mode, coalesces, and pushes stock to channels."
+          ],
+          invariants: [
+            "Zero direct PostgreSQL access — failing third-party APIs cannot exhaust core DB pools."
+          ],
+          tables: []
+        },
+        "coalescer": {
+          name: "StockSyncCoalescer",
+          status: "partial",
+          port: "In-Memory -> Valkey",
+          summary: "Collapses rapid flash-sale StockChanged bursts into one latest-version PushStockAsync call per (tenant, channel, account, listing).",
+          projects: ["src/Host/OmniHub.ConnectorWorker/StockSyncCoalescer.cs"],
+          responsibilities: [
+            "Today: ConcurrentDictionary keyed by stock:{tenantId}:{channelId}:{accountId}:{listingId} inside ConnectorWorker.",
+            "Target (ADR-004): Move state into Valkey 8 so multiple ConnectorWorker replicas share debounce windows."
+          ],
+          invariants: ["Monotonic version check (version >= existing.Version) prevents stale stock overwrites."],
+          tables: []
+        },
+        "connectors-sdk": {
+          name: "OmniHub.Connectors.Sdk",
+          status: "live",
+          port: "Library",
+          summary: "Canonical gateway interfaces (IOrderProvider, IListingPublisher, IListingCatalogProvider, ICarrierGateway) & Shadow Mode decorator.",
+          projects: ["src/Connectors/OmniHub.Connectors.Sdk"],
+          responsibilities: [
+            "Hides all vendor-specific DTOs, pagination, and auth behind canonical OmniHub types.",
+            "Defines LabelCreationOutcome (Created, RejectedPermanent, RetryableFailure, UncertainTimeout)."
+          ],
+          invariants: ["Zero vendor leakage into core modules (enforced by OmniHub.ArchTests)."],
+          tables: []
+        },
+        "conn-shopify": {
+          name: "Connectors.Shopify",
+          status: "live",
+          port: "REST + Webhooks",
+          summary: "Shopify Admin REST API & webhook connector with OAuth client_credentials token caching, HMAC verification, and split Read/SideEffect pipelines.",
+          projects: ["src/Connectors/OmniHub.Connectors.Shopify"],
+          responsibilities: [
+            "Read pipeline: 3 retries with jitter; SideEffect pipeline: 0 retries + circuit breaker.",
+            "Per-tenant ShopifyRateLimiter and token cache."
+          ],
+          invariants: ["Verifies X-Shopify-Hmac-Sha256 using CryptographicOperations.FixedTimeEquals."],
+          tables: []
+        },
+        "conn-vendure": {
+          name: "Connectors.Vendure",
+          status: "live",
+          port: "GraphQL + Webhooks",
+          summary: "Self-hosted Vendure v3 GraphQL webstore connector (paired with demo/vendure-store) with transparent bearer-token refresh.",
+          projects: ["src/Connectors/OmniHub.Connectors.Vendure", "demo/vendure-store"],
+          responsibilities: [
+            "VendureAuthHandler logs in via GraphQL mutation, caches token, and refreshes on 401.",
+            "Supports listing import, order polling/webhooks, and stock push."
+          ],
+          invariants: ["Strict tenant-scoped rate limiting via VendureRateLimiter."],
+          tables: []
+        },
+        "conn-sandbox": {
+          name: "Connectors.Sandbox",
+          status: "live",
+          port: "Mock Market + Carrier",
+          summary: "Reference connector implementing both marketplace and carrier (ICarrierGateway) interfaces with split Read/SideEffect Polly v8 pipelines.",
+          projects: ["src/Connectors/OmniHub.Connectors.Sandbox"],
+          responsibilities: [
+            "Exercises full shipping label creation + UncertainTimeout reconciliation without real carrier billing."
+          ],
+          invariants: ["SideEffect pipeline disables automatic retries so billable labels never double-fire."],
+          tables: []
+        },
+        "pg-control": {
+          name: "PostgreSQL — control_plane.*",
+          status: "live",
+          port: "localhost:5432",
+          summary: "Logical control-plane schema holding tenant metadata, cell assignments, users, and DataProtection keys.",
+          projects: ["docker-compose.yml (omnihub-postgres)"],
+          responsibilities: [
+            "Isolated from data-plane schemas with zero cross-schema foreign keys."
+          ],
+          invariants: ["Configured with wal_level=logical for future zero-downtime cell graduation."],
+          tables: ["control_plane.tenants", "control_plane.users", "control_plane.data_protection_keys"]
+        },
+        "pg-data": {
+          name: "PostgreSQL — Data Plane (shared-1)",
+          status: "live",
+          port: "localhost:5432",
+          summary: "Primary ACID transactional store for Catalog, Inventory, Orders, Integrations, Automation, and Invoicing.",
+          projects: ["docker-compose.yml (omnihub-postgres)"],
+          responsibilities: [
+            "Stores all tenant business data, immutable ledger, and outbox_events.",
+            "Enforces non-negative stock via CHECK constraints and ledger immutability via triggers."
+          ],
+          invariants: [
+            "Every business table (including child tables) has direct tenant_id UUID NOT NULL for Postgres logical row filters."
+          ],
+          tables: ["catalog_*", "inventory_*", "idempotency_keys", "outbox_events", "orders", "order_*", "channel_accounts", "integration_sync_jobs", "automation_*", "invoicing_*"]
+        },
+        "valkey": {
+          name: "Valkey 8 (Redis-Compatible)",
+          status: "planned",
+          port: "localhost:6379",
+          summary: "Provisioned in Docker/Podman, NOT yet wired in .NET code. Planned for distributed flash-sale stock coalescing & fair per-tenant rate limiting.",
+          projects: ["docker-compose.yml (omnihub-valkey)"],
+          responsibilities: [
+            "Today: Running container ready for wiring; coalescing currently runs in-memory in StockSyncCoalescer.",
+            "Planned (ADR-004): Shared 2–5s debounce coalescing queues keyed by stock:{tenant}:{channel}:{account}:{listing} across multiple worker replicas.",
+            "Planned: Distributed per-(tenant_id, channel_id) rate limiters and SignalR backplane."
+          ],
+          invariants: ["All keys must be prefixed with {tenant_id} for cell readiness (ADR-005)."],
+          tables: []
+        },
+        "aspire": {
+          name: "Aspire Dashboard (OTel)",
+          status: "live",
+          port: "https://localhost:18888 (gRPC :4317)",
+          summary: "Local OpenTelemetry UI collecting structured logs, distributed traces (ASP.NET Core + Npgsql + HttpClient), and metrics from OmniHub.Api.",
+          projects: ["docker-compose.yml (omnihub-aspire-dashboard)"],
+          responsibilities: ["Inspect end-to-end request traces, SQL timings, and error logs locally."],
+          invariants: ["Never log OAuth tokens, API keys, passwords, or webhook secrets."],
+          tables: []
+        },
+        "pgadmin": {
+          name: "pgAdmin 4",
+          status: "live",
+          port: "http://localhost:5050",
+          summary: "Web UI for browsing PostgreSQL control_plane and data-plane tables, running queries, and inspecting outbox_events.",
+          projects: ["docker-compose.yml (omnihub-pgadmin)", "docker/pgadmin/servers.json"],
+          responsibilities: ["Pre-configured to connect to omnihub-postgres."],
+          invariants: [],
+          tables: []
+        }
+      },
+
+      edges: [
+        { from: "web", to: "edgeproxy", label: "HTTPS + HttpOnly BFF cookie (Prod) / ng proxy -> :5001 (Dev)" },
+        { from: "edgeproxy", to: "api-host", label: "Proxies /api & /hubs with HMAC-signed X-Tenant-Id" },
+        { from: "edgeproxy", to: "worker-host", label: "Proxies /webhooks/{channel}/{tenantId}/{accountId}" },
+        { from: "api-host", to: "controlplane", label: "Tenant lookup, ExecutionMode, DataProtection" },
+        { from: "api-host", to: "catalog", label: "Catalog Minimal APIs & internal listing import" },
+        { from: "api-host", to: "inventory", label: "Inventory Minimal APIs & outbox relay endpoints" },
+        { from: "api-host", to: "orders", label: "Orders & Packing Station APIs" },
+        { from: "api-host", to: "integrations", label: "Channel onboarding & sync job claim/progress" },
+        { from: "api-host", to: "automation", label: "Automation rules & execution logs" },
+        { from: "api-host", to: "invoicing", label: "Tenant-scoped invoice issuance" },
+        { from: "orders", to: "catalog", label: "ResolveChannelLinesAsync (via Catalog.Contracts)" },
+        { from: "orders", to: "inventory", label: "ReserveAsync / CommitPick / Release (via Inventory.Contracts)" },
+        { from: "orders", to: "automation", label: "EvaluateTriggerAsync('OrderReserved', hopCount: 0)" },
+        { from: "controlplane", to: "pg-control", label: "control_plane.* queries via Platform.Data" },
+        { from: "catalog", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "inventory", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "orders", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "integrations", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "automation", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "invoicing", to: "platform-data", label: "ITenantDbRouter (shared-1)" },
+        { from: "platform-data", to: "pg-data", label: "Npgsql + Dapper parameterized SQL" },
+        { from: "worker-host", to: "api-host", label: "HTTPS /internal/worker/* (X-OmniHub-Worker-Key)" },
+        { from: "worker-host", to: "coalescer", label: "Debounces StockChanged bursts per listing" },
+        { from: "coalescer", to: "valkey", label: "PLANNED (ADR-004): Distributed coalescing & rate-limit state" },
+        { from: "worker-host", to: "connectors-sdk", label: "Calls IOrderProvider / IListingPublisher / ICarrierGateway" },
+        { from: "connectors-sdk", to: "conn-shopify", label: "Shopify REST + Webhooks adapter" },
+        { from: "connectors-sdk", to: "conn-vendure", label: "Vendure GraphQL + Webhooks adapter" },
+        { from: "connectors-sdk", to: "conn-sandbox", label: "Sandbox Marketplace + Carrier adapter" },
+        { from: "api-host", to: "aspire", label: "OTLP gRPC traces, logs & metrics (:4317)" },
+        { from: "pgadmin", to: "pg-data", label: "Inspect DB schemas & tables" }
+      ],
+
+      flows: [
+        {
+          id: "order-intake",
+          name: "1. Order Intake & Reservation",
+          steps: [
+            {
+              title: "Step 1 — External Webhook Arrives",
+              desc: "Shopify or Vendure sends POST /webhooks/{channel}/{tenantId}/{accountId} through OmniHub.EdgeProxy to OmniHub.ConnectorWorker.",
+              nodes: ["edgeproxy", "worker-host", "conn-shopify", "conn-vendure"]
+            },
+            {
+              title: "Step 2 — HMAC Verification & Canonical Mapping",
+              desc: "ConnectorWorker fetches the account's webhookSecret from OmniHub.Api (/internal/worker/accounts/...), verifies the HMAC signature with FixedTimeEquals, and maps the vendor payload to a canonical order.",
+              nodes: ["worker-host", "api-host", "integrations", "connectors-sdk"]
+            },
+            {
+              title: "Step 3 — Idempotent Order Persist",
+              desc: "Orders.Module inserts into orders with ON CONFLICT DO NOTHING (deduped by tenant+channel+externalOrderId) and saves raw order_lines so an order is never dropped.",
+              nodes: ["orders", "platform-data", "pg-data"]
+            },
+            {
+              title: "Step 4 — Bundle & SKU Resolution",
+              desc: "Orders.Module calls Catalog.Contracts (ResolveChannelLinesAsync) to expand pack multipliers and 1-level bundles into leaf SKUs. Missing mappings send the order to UNMAPPED.",
+              nodes: ["orders", "catalog", "pg-data"]
+            },
+            {
+              title: "Step 5 — Atomic Inventory Reservation + Outbox",
+              desc: "Inventory.Module locks idempotency_keys -> inventory_balances (sorted ASC) -> reservations -> cost layers in one <5ms ACID transaction, appends inventory_ledger, and inserts StockChanged into outbox_events.",
+              nodes: ["orders", "inventory", "pg-data"]
+            },
+            {
+              title: "Step 6 — Automation Rules Triggered",
+              desc: "Orders.Module sets status = RESERVED and triggers Automation.Module ('OrderReserved', hopCount: 0, halted at >= 5) to run tenant IF/THEN rules.",
+              nodes: ["orders", "automation", "pg-data"]
+            }
+          ]
+        },
+        {
+          id: "stock-sync",
+          name: "2. Outbound Stock Sync & Valkey Role",
+          steps: [
+            {
+              title: "Step 1 — Inventory Writes Transactional Outbox",
+              desc: "Every stock mutation (Reserve, Receive, CommitPick, Return) writes a StockChanged event to PostgreSQL outbox_events inside the exact same ACID transaction as the balance update.",
+              nodes: ["inventory", "pg-data"]
+            },
+            {
+              title: "Step 2 — OutboxStockSyncWorker Polls Every 3s",
+              desc: "OmniHub.ConnectorWorker calls POST /internal/worker/outbox/fetch on OmniHub.Api (using X-OmniHub-Worker-Key) and looks up mapped channel listings for each changed SKU.",
+              nodes: ["worker-host", "api-host", "inventory", "catalog"]
+            },
+            {
+              title: "Step 3 — Coalescing (In-Memory Today -> Valkey Planned)",
+              desc: "StockSyncCoalescer collapses flash-sale bursts (e.g. 10 updates in 2s) into 1 latest-version update per listing. Today this uses an in-memory ConcurrentDictionary; Valkey 8 is provisioned to make this distributed across worker replicas.",
+              nodes: ["worker-host", "coalescer", "valkey"]
+            },
+            {
+              title: "Step 4 — Shadow Mode Gate (Fail-Closed)",
+              desc: "Before pushing externally, ConnectorWorker checks ControlPlane's ExecutionMode. If the tenant is in Shadow Mode, PushStock is intercepted and logged with zero external writes.",
+              nodes: ["worker-host", "api-host", "controlplane", "pg-control"]
+            },
+            {
+              title: "Step 5 — Rate-Limited Marketplace Push & Outbox Ack",
+              desc: "In Live Mode, the connector pushes the coalesced quantity through its per-tenant PartitionedRateLimiter (Shopify / Vendure) and acks processed outbox sequence IDs.",
+              nodes: ["worker-host", "connectors-sdk", "conn-shopify", "conn-vendure", "api-host"]
+            }
+          ]
+        },
+        {
+          id: "sync-jobs",
+          name: "3. Listing & Order Sync Jobs",
+          steps: [
+            {
+              title: "Step 1 — User Queues Sync from Angular UI",
+              desc: "The merchant clicks Sync Listings or Sync Orders in the Integrations page. OmniHub.Api inserts a PENDING row into integration_sync_jobs.",
+              nodes: ["web", "edgeproxy", "api-host", "integrations", "pg-data"]
+            },
+            {
+              title: "Step 2 — SyncJobWorker Claims Job (2s Poll)",
+              desc: "SyncJobWorker inside OmniHub.ConnectorWorker polls POST /internal/worker/sync-jobs/claim and acquires the next pending job for cell 'shared-1'.",
+              nodes: ["worker-host", "api-host", "integrations"]
+            },
+            {
+              title: "Step 3 — Paginated External Fetch",
+              desc: "Worker resolves encrypted credentials from Integrations.Module and pages through Shopify or Vendure (up to 200 pages) using the Read Polly v8 pipeline (3 retries + jitter).",
+              nodes: ["worker-host", "connectors-sdk", "conn-shopify", "conn-vendure"]
+            },
+            {
+              title: "Step 4 — Import & Real-Time SignalR Progress",
+              desc: "Each page is imported into Catalog/Orders via /internal/worker/* and progress is pushed to the Angular UI over SignalR OperationsHub ('ListingSyncProgress').",
+              nodes: ["worker-host", "api-host", "catalog", "orders", "web"]
+            }
+          ]
+        },
+        {
+          id: "tenant-auth",
+          name: "4. Browser Request & Tenant Isolation",
+          steps: [
+            {
+              title: "Step 1 — Subdomain Request",
+              desc: "User visits https://{slug}.omnihub.com (or http://acme.localhost:4200 in dev). Browser sends HttpOnly, Secure, SameSite=Lax BFF cookie.",
+              nodes: ["web", "edgeproxy"]
+            },
+            {
+              title: "Step 2 — Header Sanitization & HMAC Signing",
+              desc: "OmniHub.EdgeProxy strips any client-supplied X-Tenant-Id / internal headers, verifies the signed BFF session cookie against ControlPlane, and stamps HMAC-SHA256 signed tenant headers.",
+              nodes: ["edgeproxy", "controlplane", "pg-control"]
+            },
+            {
+              title: "Step 3 — Cell-Aware DB Routing",
+              desc: "OmniHub.Api verifies the EdgeProxy HMAC into ITenantContext. Every module acquires connections via ITenantDbRouter (Platform.Data) and scopes every SQL query by WHERE tenant_id = @TenantId.",
+              nodes: ["api-host", "platform-abstractions", "platform-data", "pg-data"]
+            }
+          ]
+        },
+        {
+          id: "shipping-label",
+          name: "5. Shipping Label & Timeout Reconciliation",
+          steps: [
+            {
+              title: "Step 1 — SideEffect Call (Zero Automatic Retries)",
+              desc: "Packing Station requests a carrier label with an idempotencyKey. ICarrierGateway calls the carrier through the SideEffect pipeline (0 retries, 15s timeout, circuit breaker) so billable labels never double-fire.",
+              nodes: ["web", "api-host", "worker-host", "connectors-sdk", "conn-sandbox"]
+            },
+            {
+              title: "Step 2 — UncertainTimeout Locks UI",
+              desc: "If a network drop or timeout occurs, the connector returns LabelCreationOutcome.UncertainTimeout. The Packing Station locks the Create button ('Reconciling with carrier...') to prevent packer double-clicks.",
+              nodes: ["conn-sandbox", "worker-host", "api-host", "web"]
+            },
+            {
+              title: "Step 3 — Retried Read Reconciliation",
+              desc: "ReconcileLabelAsync queries the carrier by idempotencyKey via the Read pipeline (3 retries). If Found, the label is saved and pushed via SignalR; if ConfirmedNotCreated (404), the UI unlocks safely.",
+              nodes: ["worker-host", "conn-sandbox", "api-host", "web"]
+            }
+          ]
+        }
+      ],
+
+      tables: [
+        { table: "tenants", schema: "control_plane", module: "ControlPlane.Module", purpose: "TenantId (UUIDv7), mutable slug, cell_id ('shared-1'), execution_mode (Shadow/Live)" },
+        { table: "users", schema: "control_plane", module: "ControlPlane.Module", purpose: "User accounts & tenant memberships" },
+        { table: "data_protection_keys", schema: "control_plane", module: "ControlPlane.Module", purpose: "ASP.NET Core DataProtection XML key ring for encrypting channel secrets" },
+        { table: "catalog_skus", schema: "public", module: "Catalog.Module", purpose: "Master SKUs, titles, barcodes, and bundle flags" },
+        { table: "catalog_bundle_components", schema: "public", module: "Catalog.Module", purpose: "1-level bundle/kit BOM component quantities" },
+        { table: "catalog_channel_listings", schema: "public", module: "Catalog.Module", purpose: "Maps external marketplace listing IDs & pack multipliers to master SKUs" },
+        { table: "idempotency_keys", schema: "public", module: "Inventory.Module", purpose: "Step 1 of 4-step lock hierarchy; prevents duplicate stock mutations" },
+        { table: "inventory_balances", schema: "public", module: "Inventory.Module", purpose: "Live on_hand / reserved quantities per (tenant, warehouse, sku) with non-negative CHECK" },
+        { table: "inventory_reservations", schema: "public", module: "Inventory.Module", purpose: "Active stock holds linked to orders" },
+        { table: "inventory_cost_layers", schema: "public", module: "Inventory.Module", purpose: "FIFO (received_at) and FEFO (expiry_date) batch layers" },
+        { table: "inventory_ledger", schema: "public", module: "Inventory.Module", purpose: "Partitioned, trigger-enforced immutable stock audit ledger" },
+        { table: "outbox_events", schema: "public", module: "Inventory.Module", purpose: "Transactional outbox (StockChanged + coalesce_key) polled by OutboxStockSyncWorker" },
+        { table: "orders", schema: "public", module: "Orders.Module", purpose: "Canonical orders deduped by (tenant_id, channel_id, external_order_id)" },
+        { table: "order_lines", schema: "public", module: "Orders.Module", purpose: "Raw channel order lines (persisted even when UNMAPPED)" },
+        { table: "order_resolved_lines", schema: "public", module: "Orders.Module", purpose: "Expanded leaf SKU lines after bundle & pack-multiplier resolution" },
+        { table: "order_pick_commits", schema: "public", module: "Orders.Module", purpose: "Warehouse picking commits tied to FIFO/FEFO stock deductions" },
+        { table: "channel_accounts", schema: "public", module: "Integrations.Module", purpose: "Connected Shopify/Vendure/Sandbox stores with encrypted credentials" },
+        { table: "integration_sync_jobs", schema: "public", module: "Integrations.Module", purpose: "Queued LISTING_SYNC & ORDER_SYNC jobs claimed by SyncJobWorker" },
+        { table: "automation_custom_statuses", schema: "public", module: "Automation.Module", purpose: "Tenant-defined custom order statuses" },
+        { table: "automation_rules", schema: "public", module: "Automation.Module", purpose: "IF/THEN automation rules evaluated on order lifecycle triggers" },
+        { table: "automation_execution_log", schema: "public", module: "Automation.Module", purpose: "Partitioned audit trail of automation rule evaluations & actions" },
+        { table: "invoicing_counters", schema: "public", module: "Invoicing.Module", purpose: "Gapless tenant-scoped invoice number counters" },
+        { table: "invoicing_invoices", schema: "public", module: "Invoicing.Module", purpose: "Issued invoices tied to orders" }
+      ]
+    };
+
+    // =========================================================================
+    // UI STATE & RENDERING
+    // =========================================================================
+    let mode = "map";
+    let selectedNodeId = "worker-host";
+    let activeFlowId = ARCHITECTURE.flows[0].id;
+    let activeStepIndex = 0;
+    let playTimer = null;
+
+    const tiersRoot = document.getElementById("tiersRoot");
+    const inspector = document.getElementById("inspector");
+    const flowBar = document.getElementById("flowBar");
+    const flowPills = document.getElementById("flowPills");
+    const stepTitle = document.getElementById("stepTitle");
+    const stepDesc = document.getElementById("stepDesc");
+    const prevStepBtn = document.getElementById("prevStep");
+    const nextStepBtn = document.getElementById("nextStep");
+    const playFlowBtn = document.getElementById("playFlow");
+    const searchInput = document.getElementById("searchInput");
+    const tableSearch = document.getElementById("tableSearch");
+    const mapContainer = document.getElementById("mapContainer");
+    const tablesContainer = document.getElementById("tablesContainer");
+    const tablesBody = document.getElementById("tablesBody");
+
+    function badgeLabel(status) {
+      if (status === "live") return "Live";
+      if (status === "partial") return "In-Memory -> Valkey";
+      return "Provisioned / Planned";
+    }
+
+    function renderTiers() {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      const currentFlow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+      const flowStepNodes = mode === "flows" && currentFlow
+        ? new Set(currentFlow.steps[activeStepIndex].nodes)
+        : null;
+
+      const connectedIds = new Set();
+      if (mode === "map" && selectedNodeId) {
+        ARCHITECTURE.edges.forEach(e => {
+          if (e.from === selectedNodeId) connectedIds.add(e.to);
+          if (e.to === selectedNodeId) connectedIds.add(e.from);
+        });
+      }
+
+      tiersRoot.innerHTML = "";
+      ARCHITECTURE.tiers.forEach(tier => {
+        const visibleNodes = tier.nodes.filter(id => {
+          if (!q) return true;
+          const n = ARCHITECTURE.nodes[id];
+          const haystack = [n.name, n.summary, ...(n.projects || []), ...(n.tables || [])].join(" ").toLowerCase();
+          return haystack.includes(q);
+        });
+        if (visibleNodes.length === 0) return;
+
+        const tierEl = document.createElement("section");
+        tierEl.className = "tier";
+        tierEl.innerHTML = `
+          <div class="tier-header">
+            <div class="tier-title">${tier.title}</div>
+            <div class="tier-note">${tier.note}</div>
+          </div>
+          <div class="nodes"></div>
+        `;
+        const nodesWrap = tierEl.querySelector(".nodes");
+
+        visibleNodes.forEach(id => {
+          const n = ARCHITECTURE.nodes[id];
+          const el = document.createElement("div");
+          el.className = "node";
+          if (mode === "flows" && flowStepNodes) {
+            if (flowStepNodes.has(id)) el.classList.add("flow-active");
+            else el.classList.add("dimmed");
+          } else if (selectedNodeId) {
+            if (id === selectedNodeId) el.classList.add("selected");
+            else if (connectedIds.has(id)) el.classList.add("connected");
+            else el.classList.add("dimmed");
+          }
+
+          el.innerHTML = `
+            <div class="node-top">
+              <div class="node-name">${n.name}</div>
+              <span class="badge ${n.status}">${badgeLabel(n.status)}</span>
+            </div>
+            <div class="node-sub">${n.summary.slice(0, 92)}${n.summary.length > 92 ? "…" : ""}</div>
+            <div class="node-meta">${n.port}</div>
+          `;
+          el.addEventListener("click", () => {
+            selectedNodeId = id;
+            renderTiers();
+            renderInspector(id);
+          });
+          nodesWrap.appendChild(el);
+        });
+
+        tiersRoot.appendChild(tierEl);
+      });
+    }
+
+    function renderInspector(id) {
+      const n = ARCHITECTURE.nodes[id];
+      if (!n) {
+        inspector.innerHTML = `<div class="inspector-empty">Click any component on the map to inspect its responsibilities, projects, PostgreSQL tables, invariants, and connections.</div>`;
+        return;
+      }
+
+      const outgoing = ARCHITECTURE.edges.filter(e => e.from === id);
+      const incoming = ARCHITECTURE.edges.filter(e => e.to === id);
+
+      inspector.innerHTML = `
+        <h2 class="ins-title">${n.name}</h2>
+        <div class="ins-badges">
+          <span class="badge ${n.status}">${badgeLabel(n.status)}</span>
+          <code>${n.port}</code>
+        </div>
+        <p style="font-size:13px; margin:0; color:var(--text);">${n.summary}</p>
+
+        <div class="ins-section">
+          <div class="ins-label">What It Does</div>
+          <ul class="ins-list">${n.responsibilities.map(r => `<li>${r}</li>`).join("")}</ul>
+        </div>
+
+        ${n.projects.length ? `
+          <div class="ins-section">
+            <div class="ins-label">Projects / Files</div>
+            <div>${n.projects.map(p => `<div style="margin-bottom:4px;"><code>${p}</code></div>`).join("")}</div>
+          </div>
+        ` : ""}
+
+        ${n.tables.length ? `
+          <div class="ins-section">
+            <div class="ins-label">Owned PostgreSQL Tables</div>
+            <div>${n.tables.map(t => `<code style="display:inline-block; margin:2px 4px 2px 0;">${t}</code>`).join("")}</div>
+          </div>
+        ` : ""}
+
+        ${n.invariants.length ? `
+          <div class="ins-section">
+            <div class="ins-label">Key Invariants (APOSD / DDIA / Security)</div>
+            <ul class="ins-list">${n.invariants.map(i => `<li>${i}</li>`).join("")}</ul>
+          </div>
+        ` : ""}
+
+        ${outgoing.length ? `
+          <div class="ins-section">
+            <div class="ins-label">Calls / Writes To →</div>
+            ${outgoing.map(e => `
+              <div>
+                <button class="conn-chip" data-jump="${e.to}">→ ${ARCHITECTURE.nodes[e.to].name}</button>
+                <span class="conn-reason">${e.label}</span>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+
+        ${incoming.length ? `
+          <div class="ins-section">
+            <div class="ins-label">← Called By / Receives From</div>
+            ${incoming.map(e => `
+              <div>
+                <button class="conn-chip" data-jump="${e.from}">← ${ARCHITECTURE.nodes[e.from].name}</button>
+                <span class="conn-reason">${e.label}</span>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+      `;
+
+      inspector.querySelectorAll("[data-jump]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selectedNodeId = btn.dataset.jump;
+          if (mode === "tables") setMode("map");
+          renderTiers();
+          renderInspector(selectedNodeId);
+        });
+      });
+    }
+
+    function renderFlowBar() {
+      flowPills.innerHTML = "";
+      ARCHITECTURE.flows.forEach(f => {
+        const pill = document.createElement("button");
+        pill.className = "flow-pill" + (f.id === activeFlowId ? " active" : "");
+        pill.textContent = f.name;
+        pill.addEventListener("click", () => {
+          stopAutoPlay();
+          activeFlowId = f.id;
+          activeStepIndex = 0;
+          renderFlowBar();
+          renderTiers();
+          const firstNode = ARCHITECTURE.flows.find(x => x.id === activeFlowId).steps[0].nodes[0];
+          renderInspector(firstNode);
+        });
+        flowPills.appendChild(pill);
+      });
+
+      const flow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+      const step = flow.steps[activeStepIndex];
+      stepTitle.textContent = `${step.title}  (${activeStepIndex + 1} / ${flow.steps.length})`;
+      stepDesc.textContent = step.desc;
+      prevStepBtn.disabled = activeStepIndex === 0;
+      nextStepBtn.disabled = activeStepIndex === flow.steps.length - 1;
+    }
+
+    function renderTables() {
+      const q = (tableSearch.value || "").trim().toLowerCase();
+      tablesBody.innerHTML = ARCHITECTURE.tables
+        .filter(t => !q || `${t.schema}.${t.table} ${t.module} ${t.purpose}`.toLowerCase().includes(q))
+        .map(t => `
+          <tr>
+            <td><code>${t.table}</code></td>
+            <td><code>${t.schema}</code></td>
+            <td>${t.module}</td>
+            <td style="color:var(--muted);">${t.purpose}</td>
+          </tr>
+        `).join("");
+    }
+
+    function stopAutoPlay() {
+      if (playTimer) {
+        clearInterval(playTimer);
+        playTimer = null;
+        playFlowBtn.textContent = "▶ Auto";
+      }
+    }
+
+    function setMode(nextMode) {
+      stopAutoPlay();
+      mode = nextMode;
+      document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.mode === mode));
+      flowBar.classList.toggle("visible", mode === "flows");
+      mapContainer.style.display = mode === "tables" ? "none" : "block";
+      tablesContainer.classList.toggle("visible", mode === "tables");
+
+      if (mode === "flows") {
+        renderFlowBar();
+        const flow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+        renderInspector(flow.steps[activeStepIndex].nodes[0]);
+      } else if (mode === "map") {
+        renderInspector(selectedNodeId);
+      } else {
+        renderTables();
+      }
+      renderTiers();
+    }
+
+    document.querySelectorAll(".tab").forEach(t => {
+      t.addEventListener("click", () => setMode(t.dataset.mode));
+    });
+
+    prevStepBtn.addEventListener("click", () => {
+      stopAutoPlay();
+      if (activeStepIndex > 0) {
+        activeStepIndex--;
+        renderFlowBar();
+        renderTiers();
+        const flow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+        renderInspector(flow.steps[activeStepIndex].nodes[0]);
+      }
+    });
+
+    nextStepBtn.addEventListener("click", () => {
+      stopAutoPlay();
+      const flow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+      if (activeStepIndex < flow.steps.length - 1) {
+        activeStepIndex++;
+        renderFlowBar();
+        renderTiers();
+        renderInspector(flow.steps[activeStepIndex].nodes[0]);
+      }
+    });
+
+    playFlowBtn.addEventListener("click", () => {
+      if (playTimer) {
+        stopAutoPlay();
+        return;
+      }
+      playFlowBtn.textContent = "⏸ Pause";
+      playTimer = setInterval(() => {
+        const flow = ARCHITECTURE.flows.find(f => f.id === activeFlowId);
+        activeStepIndex = (activeStepIndex + 1) % flow.steps.length;
+        renderFlowBar();
+        renderTiers();
+        renderInspector(flow.steps[activeStepIndex].nodes[0]);
+      }, 2800);
+    });
+
+    document.getElementById("clearSelection").addEventListener("click", () => {
+      selectedNodeId = null;
+      searchInput.value = "";
+      renderTiers();
+      renderInspector(null);
+    });
+
+    searchInput.addEventListener("input", renderTiers);
+    tableSearch.addEventListener("input", renderTables);
+
+    // Initial render
+    renderTiers();
+    renderInspector(selectedNodeId);
+    renderTables();
+  </script>
+</body>
+</html>
