@@ -14,6 +14,7 @@ public static class InventoryModule
     public static IServiceCollection AddInventoryModule(this IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<IOperationContext, DefaultOperationContext>();
         services.AddDataPlaneMigrations(typeof(InventoryModule).Assembly);
         services.AddScoped<IInventoryLedger, InventoryLedger>();
         services.AddSingleton<IOutboxRelayStore, OutboxRelayStore>();
@@ -23,7 +24,8 @@ public static class InventoryModule
     public static IEndpointRouteBuilder MapInventoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/inventory")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryWrite));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryWrite))
+            .WithMetadata(OperationRiskMetadata.KeyedIdempotentReversibleWrite);
 
         group.MapPost("/receive", async (ReceiveRequest req, ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
         {
@@ -75,7 +77,8 @@ public static class InventoryModule
 
         group.MapGet("/summary", async (ITenantContext tenant, IInventoryLedger ledger, CancellationToken ct) =>
             TypedResults.Ok(await ledger.GetSummaryAsync(tenant.TenantId, ct).ConfigureAwait(false)))
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/balances", async (
             string? filter,
@@ -85,16 +88,19 @@ public static class InventoryModule
             IInventoryLedger ledger,
             CancellationToken ct) =>
             TypedResults.Ok(await ledger.ListBalancesAsync(tenant.TenantId, filter, limit ?? 100, offset ?? 0, ct).ConfigureAwait(false)))
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/ledger", async (
             Guid? skuId,
+            Guid? referenceId,
             int? limit,
             ITenantContext tenant,
             IInventoryLedger ledger,
             CancellationToken ct) =>
-            TypedResults.Ok(await ledger.ListLedgerEntriesAsync(tenant.TenantId, skuId, limit ?? 100, ct).ConfigureAwait(false)))
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead));
+            TypedResults.Ok(await ledger.ListLedgerEntriesAsync(tenant.TenantId, skuId, limit ?? 100, referenceId, ct).ConfigureAwait(false)))
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/balances/{warehouseId:guid}/{skuId:guid}", async (
             Guid warehouseId,
@@ -105,7 +111,9 @@ public static class InventoryModule
         {
             var balance = await ledger.GetBalanceAsync(tenant.TenantId, warehouseId, skuId, ct).ConfigureAwait(false);
             return balance is null ? Results.NotFound() : TypedResults.Ok(balance);
-        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead));
+        })
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InventoryRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         return endpoints;
     }

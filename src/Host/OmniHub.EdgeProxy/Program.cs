@@ -52,6 +52,11 @@ builder.Services
                 ctx.ProxyRequest.Headers.Remove(header);
             }
 
+            // ADR-007: forward the request's validated correlation ID so causal lineage flows end-to-end.
+            var correlationId = BffHelpers.GetOrCreateCorrelationId(ctx.HttpContext);
+            ctx.ProxyRequest.Headers.Remove(EdgeIdentitySigner.CorrelationIdHeader);
+            ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, correlationId);
+
             if (ctx.HttpContext.Items.TryGetValue(BffSessionKeys.SessionItemKey, out var obj) &&
                 obj is ControlPlaneValidatedSession session)
             {
@@ -61,6 +66,7 @@ builder.Services
                 {
                     var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     var permsCsv = EdgeIdentitySigner.BuildCanonicalPermissions(session.Permissions);
+                    const string actorType = ActorTypes.Human;
                     var sig = EdgeIdentitySigner.ComputeSignature(
                         signingKey,
                         session.TenantId.Value,
@@ -69,7 +75,8 @@ builder.Services
                         session.IsPlatformAdmin,
                         session.MustChangePassword,
                         permsCsv,
-                        ts);
+                        ts,
+                        actorType);
 
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.TenantIdHeader, session.TenantId.Value.ToString("D"));
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.TenantSlugHeader, session.TenantSlug);
@@ -77,6 +84,7 @@ builder.Services
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.UserPermissionsHeader, permsCsv);
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.PlatformAdminHeader, session.IsPlatformAdmin ? "1" : "0");
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.MustChangePasswordHeader, session.MustChangePassword ? "1" : "0");
+                    ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.ActorTypeHeader, actorType);
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.TimestampHeader, ts.ToString(CultureInfo.InvariantCulture));
                     ctx.ProxyRequest.Headers.TryAddWithoutValidation(EdgeIdentitySigner.SignatureHeader, sig);
                 }
@@ -103,9 +111,16 @@ app.UseRateLimiter();
 
 app.Use(async (context, next) =>
 {
-    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    context.Response.Headers["X-Frame-Options"] = "DENY";
-    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    var correlationId = BffHelpers.GetOrCreateCorrelationId(context);
+    // Use OnStarting so YARP response-header copies from upstream OmniHub.Api never produce duplicate headers.
+    context.Response.OnStarting(() =>
+    {
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers["X-Frame-Options"] = "DENY";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        context.Response.Headers[EdgeIdentitySigner.CorrelationIdHeader] = correlationId;
+        return Task.CompletedTask;
+    });
     await next();
 });
 
@@ -113,10 +128,10 @@ app.Use(async (context, next) =>
 // Reject any cross-origin mutating request whose Origin/Referer host does not exactly match Request.Host.
 app.Use(async (context, next) =>
 {
-    var path = context.Request.Path.Value ?? string.Empty;
+    var path = context.Request.Path;
     var isCookieSurface =
-        path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
-        path.StartsWith("/bff/", StringComparison.OrdinalIgnoreCase);
+        path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWithSegments("/bff", StringComparison.OrdinalIgnoreCase);
 
     if (isCookieSurface && BffHelpers.IsStateChangingMethod(context.Request.Method))
     {
@@ -127,10 +142,12 @@ app.Use(async (context, next) =>
         if (!string.IsNullOrWhiteSpace(sourceHeader) &&
             !BffHelpers.MatchesRequestHost(sourceHeader, context.Request.Host))
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await Results.Problem(
-                title: "Cross-origin state-changing request rejected.",
-                statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+            await BffHelpers.WriteProblemAsync(
+                context,
+                StatusCodes.Status403Forbidden,
+                "Cross-origin state-changing request rejected.",
+                OmniHubErrorCodes.Forbidden,
+                retryable: false).ConfigureAwait(false);
             return;
         }
     }
@@ -141,10 +158,10 @@ app.Use(async (context, next) =>
 // Fail-closed server-backed BFF session, subdomain membership, and must-change-password enforcement.
 app.Use(async (context, next) =>
 {
-    var path = context.Request.Path.Value ?? string.Empty;
+    var path = context.Request.Path;
     var isProtectedProxyRoute =
-        path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
-        path.StartsWith("/hubs/", StringComparison.OrdinalIgnoreCase);
+        path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWithSegments("/hubs", StringComparison.OrdinalIgnoreCase);
 
     if (!isProtectedProxyRoute)
     {
@@ -155,46 +172,66 @@ app.Use(async (context, next) =>
     var hostSlug = BffHelpers.ExtractSubdomainSlug(context.Request.Host.Host);
     if (string.IsNullOrWhiteSpace(hostSlug))
     {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await Results.Problem(title: "Valid tenant subdomain is required.", statusCode: StatusCodes.Status400BadRequest).ExecuteAsync(context);
+        await BffHelpers.WriteProblemAsync(
+            context,
+            StatusCodes.Status400BadRequest,
+            "Valid tenant subdomain is required.",
+            OmniHubErrorCodes.ValidationFailed,
+            retryable: false).ConfigureAwait(false);
         return;
     }
 
     var rawCookie = context.Request.Cookies[BffSessionKeys.CookieName];
     if (string.IsNullOrWhiteSpace(rawCookie))
     {
-        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        await Results.Problem(title: "Authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+        await BffHelpers.WriteProblemAsync(
+            context,
+            StatusCodes.Status401Unauthorized,
+            "Authentication required.",
+            OmniHubErrorCodes.AuthRequired,
+            retryable: false).ConfigureAwait(false);
         return;
     }
 
     var config = context.RequestServices.GetRequiredService<IConfiguration>();
     var httpClientFactory = context.RequestServices.GetRequiredService<IHttpClientFactory>();
+    var correlationId = BffHelpers.GetOrCreateCorrelationId(context);
 
     var (status, session) = await BffHelpers.ValidateSessionAsync(
-        httpClientFactory, config, rawCookie, hostSlug, context.RequestAborted).ConfigureAwait(false);
+        httpClientFactory, config, rawCookie, hostSlug, correlationId, context.RequestAborted).ConfigureAwait(false);
 
     if (status == SessionValidationResult.WrongTenant)
     {
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        await Results.Problem(title: "Active session does not belong to this tenant workspace.", statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+        await BffHelpers.WriteProblemAsync(
+            context,
+            StatusCodes.Status403Forbidden,
+            "Active session does not belong to this tenant workspace.",
+            OmniHubErrorCodes.Forbidden,
+            retryable: false).ConfigureAwait(false);
         return;
     }
 
     if (status != SessionValidationResult.Valid || session is null)
     {
-        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-        await Results.Problem(title: "Authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+        await BffHelpers.WriteProblemAsync(
+            context,
+            StatusCodes.Status401Unauthorized,
+            "Authentication required.",
+            OmniHubErrorCodes.AuthRequired,
+            retryable: false).ConfigureAwait(false);
         return;
     }
 
     if (session.MustChangePassword)
     {
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        await Results.Problem(
-            title: "Password change required before accessing workspace.",
-            statusCode: StatusCodes.Status403Forbidden,
-            type: "urn:omnihub:password-change-required").ExecuteAsync(context);
+        await BffHelpers.WriteProblemAsync(
+            context,
+            StatusCodes.Status403Forbidden,
+            "Password change required before accessing workspace.",
+            OmniHubErrorCodes.PasswordChangeRequired,
+            retryable: false,
+            suggestedAction: "change_password",
+            type: "urn:omnihub:password-change-required").ConfigureAwait(false);
         return;
     }
 
@@ -243,6 +280,7 @@ app.MapPost("/bff/login", async (
         }),
     };
     authReq.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", adminKey);
+    authReq.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, BffHelpers.GetOrCreateCorrelationId(httpContext));
 
     using var authResp = await client.SendAsync(authReq, ct).ConfigureAwait(false);
     if (authResp.StatusCode == HttpStatusCode.Locked)
@@ -310,6 +348,7 @@ app.MapPost("/bff/logout", async (
                 Content = JsonContent.Create(new { sessionToken = rawToken }),
             };
             revokeReq.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", adminKey);
+            revokeReq.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, BffHelpers.GetOrCreateCorrelationId(httpContext));
             using var _ = await client.SendAsync(revokeReq, ct).ConfigureAwait(false);
         }
     }
@@ -332,8 +371,9 @@ app.MapPost("/bff/change-password", async (
         return Results.Unauthorized();
     }
 
+    var correlationId = BffHelpers.GetOrCreateCorrelationId(httpContext);
     var (status, session) = await BffHelpers.ValidateSessionAsync(
-        httpClientFactory, config, rawCookie, hostSlug, ct).ConfigureAwait(false);
+        httpClientFactory, config, rawCookie, hostSlug, correlationId, ct).ConfigureAwait(false);
 
     if (status != SessionValidationResult.Valid || session is null)
     {
@@ -358,6 +398,7 @@ app.MapPost("/bff/change-password", async (
         }),
     };
     changeReq.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", adminKey);
+    changeReq.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, correlationId);
 
     using var resp = await client.SendAsync(changeReq, ct).ConfigureAwait(false);
     if (resp.StatusCode == HttpStatusCode.BadRequest)
@@ -382,7 +423,7 @@ async Task<IResult> HandleSessionInfoAsync(
     }
 
     var (status, session) = await BffHelpers.ValidateSessionAsync(
-        httpClientFactory, config, rawCookie, hostSlug, ct).ConfigureAwait(false);
+        httpClientFactory, config, rawCookie, hostSlug, BffHelpers.GetOrCreateCorrelationId(httpContext), ct).ConfigureAwait(false);
 
     if (status != SessionValidationResult.Valid || session is null)
     {
@@ -415,6 +456,7 @@ internal static class BffSessionKeys
 {
     public const string CookieName = "omnihub_session";
     public const string SessionItemKey = "OmniHub.BffSession";
+    public const string CorrelationIdItemKey = "OmniHub.CorrelationId";
 }
 
 internal enum SessionValidationResult
@@ -527,11 +569,60 @@ internal static class BffHelpers
         return !string.IsNullOrWhiteSpace(cookieSlug) && !string.IsNullOrWhiteSpace(rawToken);
     }
 
+    public static string GetOrCreateCorrelationId(HttpContext context)
+    {
+        if (context.Items.TryGetValue(BffSessionKeys.CorrelationIdItemKey, out var existing) &&
+            existing is string cached &&
+            !string.IsNullOrWhiteSpace(cached))
+        {
+            return cached;
+        }
+
+        var incoming = DiagnosticSanitizer.SanitizeCorrelationId(
+            context.Request.Headers[EdgeIdentitySigner.CorrelationIdHeader].FirstOrDefault());
+        var resolved = incoming ?? OperationContextExtensions.ResolveActiveTraceId() ?? Guid.CreateVersion7().ToString("N");
+        context.Items[BffSessionKeys.CorrelationIdItemKey] = resolved;
+        return resolved;
+    }
+
+    public static Task WriteProblemAsync(
+        HttpContext context,
+        int statusCode,
+        string title,
+        string errorCode,
+        bool retryable,
+        string? suggestedAction = null,
+        string? type = null)
+    {
+        var correlationId = GetOrCreateCorrelationId(context);
+        context.Response.Headers[EdgeIdentitySigner.CorrelationIdHeader] = correlationId;
+
+        var extensions = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["code"] = errorCode,
+            ["retryable"] = retryable,
+            ["correlationId"] = correlationId,
+        };
+
+        if (!string.IsNullOrWhiteSpace(suggestedAction))
+        {
+            extensions["suggestedAction"] = suggestedAction;
+        }
+
+        context.Response.StatusCode = statusCode;
+        return Results.Problem(
+            title: title,
+            statusCode: statusCode,
+            type: type,
+            extensions: extensions).ExecuteAsync(context);
+    }
+
     public static async Task<(SessionValidationResult Status, ControlPlaneValidatedSession? Session)> ValidateSessionAsync(
         IHttpClientFactory httpClientFactory,
         IConfiguration config,
         string rawCookie,
         string hostSlug,
+        string correlationId,
         CancellationToken ct)
     {
         if (!TrySplitCookie(rawCookie, out var cookieSlug, out var rawToken))
@@ -557,6 +648,7 @@ internal static class BffHelpers
             Content = JsonContent.Create(new { sessionToken = rawToken, tenantSlug = hostSlug }),
         };
         req.Headers.TryAddWithoutValidation("X-OmniHub-Admin-Key", adminKey);
+        req.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, correlationId);
 
         using var resp = await client.SendAsync(req, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)

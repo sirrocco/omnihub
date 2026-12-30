@@ -120,7 +120,12 @@ public sealed record InventoryLedgerEntryDto(
     string? Currency,
     string ReferenceType,
     Guid? ReferenceId,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string ActorType = ActorTypes.System,
+    Guid? ActorId = null,
+    Guid? OnBehalfOfUserId = null,
+    string? CorrelationId = null,
+    string? ReasonRef = null);
 
 /// <summary>
 /// Deep module facade for all inventory mutations (ADR-002).
@@ -138,5 +143,10 @@ public interface IInventoryLedger
     Task<InventoryBalanceSnapshot?> GetBalanceAsync(TenantId tenantId, Guid warehouseId, Guid skuId, CancellationToken ct = default);
     Task<InventorySummaryDto> GetSummaryAsync(TenantId tenantId, CancellationToken ct = default);
     Task<IReadOnlyList<InventoryBalanceSnapshot>> ListBalancesAsync(TenantId tenantId, string? filter = null, int limit = 100, int offset = 0, CancellationToken ct = default);
-    Task<IReadOnlyList<InventoryLedgerEntryDto>> ListLedgerEntriesAsync(TenantId tenantId, Guid? skuId = null, int limit = 100, CancellationToken ct = default);
+    Task<IReadOnlyList<InventoryLedgerEntryDto>> ListLedgerEntriesAsync(
+        TenantId tenantId,
+        Guid? skuId = null,
+        int limit = 100,
+        Guid? referenceId = null,
+        CancellationToken ct = default);
 }

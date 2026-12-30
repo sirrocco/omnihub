@@ -22,10 +22,12 @@ public static class InvoicingModule
     public static IEndpointRouteBuilder MapInvoicingEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/invoices")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InvoicingIssue));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.InvoicingIssue))
+            .WithMetadata(OperationRiskMetadata.KeyedIdempotentFinancialOrSecurityImpact);
 
         group.MapGet("/", async (ITenantContext tenant, IInvoicingService invoicing, CancellationToken ct) =>
-            TypedResults.Ok(await invoicing.ListInvoicesAsync(tenant.TenantId, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await invoicing.ListInvoicesAsync(tenant.TenantId, ct).ConfigureAwait(false)))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPost("/", async (IssueInvoiceRequest req, ITenantContext tenant, IInvoicingService invoicing, CancellationToken ct) =>
             TypedResults.Ok(await invoicing.IssueInvoiceAsync(

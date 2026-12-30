@@ -24,7 +24,8 @@ internal sealed partial class InventoryJsonContext : JsonSerializerContext;
 
 internal sealed class InventoryLedger(
     ITenantDbRouter dbRouter,
-    TimeProvider timeProvider) : IInventoryLedger
+    TimeProvider timeProvider,
+    IOperationContext operationContext) : IInventoryLedger
 {
     private static readonly TimeSpan IdempotencyTtl = TimeSpan.FromDays(30);
 
@@ -99,12 +100,14 @@ internal sealed class InventoryLedger(
                 INSERT INTO inventory_ledger (
                     ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                     on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                    idempotency_key, created_at
+                    idempotency_key, created_at,
+                    actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                 )
                 VALUES (
                     @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'RECEIVE'::inventory_movement_type,
                     @Qty, 0, @UnitCost, @Currency, 'RECEIPT', @ReferenceId,
-                    @IdempotencyKey, @Now
+                    @IdempotencyKey, @Now,
+                    @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                 );
                 """,
                 new
@@ -124,6 +127,11 @@ internal sealed class InventoryLedger(
                     ReferenceId = command.PurchaseOrderId ?? layerId,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -224,10 +232,12 @@ internal sealed class InventoryLedger(
                     INSERT INTO inventory_ledger (
                         ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                         on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                        idempotency_key, created_at
+                        idempotency_key, created_at,
+                        actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                     )
                     SELECT req.ledger_id, @TenantId, @WarehouseId, NULL, req.sku_id, NULL, 'RESERVE'::inventory_movement_type,
-                           0, req.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                           0, req.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now,
+                           @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                     FROM req
                 )
                 SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
@@ -244,6 +254,11 @@ internal sealed class InventoryLedger(
                     LedgerIds = ledgerIds,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false)).ToArray();
@@ -371,10 +386,12 @@ internal sealed class InventoryLedger(
                     INSERT INTO inventory_ledger (
                         ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                         on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                        idempotency_key, created_at
+                        idempotency_key, created_at,
+                        actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                     )
                     SELECT rel.ledger_id, @TenantId, rel.warehouse_id, NULL, rel.sku_id, NULL, 'RELEASE'::inventory_movement_type,
-                           0, -rel.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                           0, -rel.qty, NULL, NULL, 'ORDER', @OrderId, @IdempotencyKey, @Now,
+                           @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                     FROM rel
                     WHERE rel.qty > 0
                 )
@@ -392,6 +409,11 @@ internal sealed class InventoryLedger(
                     LedgerIds = ledgerIds,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false)).ToArray();
@@ -551,10 +573,12 @@ internal sealed class InventoryLedger(
                     INSERT INTO inventory_ledger (
                         ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                         on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                        idempotency_key, created_at
+                        idempotency_key, created_at,
+                        actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                     )
                     SELECT c.ledger_id, @TenantId, @WarehouseId, @BinId, @SkuId, c.layer_id, 'PICK_COMMIT'::inventory_movement_type,
-                           -c.qty, -c.qty, c.unit_cost, c.currency, 'ORDER', @OrderId, @IdempotencyKey, @Now
+                           -c.qty, -c.qty, c.unit_cost, c.currency, 'ORDER', @OrderId, @IdempotencyKey, @Now,
+                           @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                     FROM consumed c
                 )
                 SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
@@ -576,6 +600,11 @@ internal sealed class InventoryLedger(
                     LedgerIds = consumed.Select(_ => Guid.CreateVersion7()).ToArray(),
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -590,9 +619,9 @@ internal sealed class InventoryLedger(
         ArgumentNullException.ThrowIfNull(command);
         ValidateTenantAndKey(command.TenantId, command.IdempotencyKey);
 
-        if (command.DeltaQuantity == 0)
+        if (command.DeltaQuantity == 0 || command.DeltaQuantity == long.MinValue)
         {
-            throw new ArgumentOutOfRangeException(nameof(command), "Adjustment delta cannot be zero.");
+            throw new ArgumentOutOfRangeException(nameof(command), "Adjustment delta must be a non-zero finite quantity.");
         }
 
         var now = timeProvider.GetUtcNow();
@@ -604,29 +633,106 @@ internal sealed class InventoryLedger(
             return;
         }
 
-        var balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
-            new CommandDefinition(
-                """
-                INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
-                VALUES (@TenantId, @WarehouseId, @SkuId, @Delta, 0, 1, @Now)
-                ON CONFLICT (tenant_id, warehouse_id, sku_id)
-                DO UPDATE SET
-                    on_hand_qty = inventory_balances.on_hand_qty + @Delta,
-                    version = inventory_balances.version + 1,
-                    updated_at = @Now
-                RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
-                          reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
-                """,
-                new
-                {
-                    TenantId = command.TenantId.Value,
-                    command.WarehouseId,
-                    command.SkuId,
-                    Delta = command.DeltaQuantity,
-                    Now = now,
-                },
-                tx.Transaction,
-                cancellationToken: ct)).ConfigureAwait(false);
+        // Global lock hierarchy Step 2: lock/update inventory_balances.
+        // Positive adjustments may upsert a new balance row; negative adjustments must lock & validate
+        // available_qty >= -delta first so oversell/underflow surfaces as a clean non-retryable 409 conflict
+        // rather than a raw PostgreSQL CHECK violation (500 INTERNAL_ERROR).
+        BalanceRow balance;
+        if (command.DeltaQuantity > 0)
+        {
+            balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+                new CommandDefinition(
+                    """
+                    INSERT INTO inventory_balances (tenant_id, warehouse_id, sku_id, on_hand_qty, reserved_qty, version, updated_at)
+                    VALUES (@TenantId, @WarehouseId, @SkuId, @Delta, 0, 1, @Now)
+                    ON CONFLICT (tenant_id, warehouse_id, sku_id)
+                    DO UPDATE SET
+                        on_hand_qty = inventory_balances.on_hand_qty + @Delta,
+                        version = inventory_balances.version + 1,
+                        updated_at = @Now
+                    RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                              reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        command.WarehouseId,
+                        command.SkuId,
+                        Delta = command.DeltaQuantity,
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
+        else
+        {
+            var current = await tx.Connection.QuerySingleOrDefaultAsync<BalanceRow>(
+                new CommandDefinition(
+                    """
+                    SELECT warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                           reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version
+                    FROM inventory_balances
+                    WHERE tenant_id = @TenantId
+                      AND warehouse_id = @WarehouseId
+                      AND sku_id = @SkuId
+                    FOR UPDATE;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        command.WarehouseId,
+                        command.SkuId,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+
+            if (current is null)
+            {
+                await tx.RollbackAsync(ct).ConfigureAwait(false);
+                throw new DomainOperationException(
+                    OmniHubErrorCodes.Conflict,
+                    "No inventory balance exists for this SKU in the target warehouse.",
+                    suggestedHttpStatus: 409,
+                    retryable: false,
+                    suggestedAction: "receive_stock_first");
+            }
+
+            var reduction = -command.DeltaQuantity;
+            if (current.AvailableQty < reduction)
+            {
+                await tx.RollbackAsync(ct).ConfigureAwait(false);
+                throw new DomainOperationException(
+                    OmniHubErrorCodes.Conflict,
+                    "Adjustment exceeds available unreserved stock.",
+                    suggestedHttpStatus: 409,
+                    retryable: false,
+                    suggestedAction: "release_reservations_or_reduce_delta");
+            }
+
+            balance = await tx.Connection.QuerySingleAsync<BalanceRow>(
+                new CommandDefinition(
+                    """
+                    UPDATE inventory_balances
+                    SET on_hand_qty = on_hand_qty + @Delta,
+                        version = version + 1,
+                        updated_at = @Now
+                    WHERE tenant_id = @TenantId
+                      AND warehouse_id = @WarehouseId
+                      AND sku_id = @SkuId
+                    RETURNING warehouse_id AS WarehouseId, sku_id AS SkuId, on_hand_qty AS OnHandQty,
+                              reserved_qty AS ReservedQty, available_qty AS AvailableQty, version AS Version;
+                    """,
+                    new
+                    {
+                        TenantId = command.TenantId.Value,
+                        command.WarehouseId,
+                        command.SkuId,
+                        Delta = command.DeltaQuantity,
+                        Now = now,
+                    },
+                    tx.Transaction,
+                    cancellationToken: ct)).ConfigureAwait(false);
+        }
 
         var ledgerId = Guid.CreateVersion7();
         var adjustmentBinId = command.BinId is { } bid && bid != Guid.Empty
@@ -731,12 +837,14 @@ internal sealed class InventoryLedger(
                 INSERT INTO inventory_ledger (
                     ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                     on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                    idempotency_key, created_at
+                    idempotency_key, created_at,
+                    actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                 )
                 VALUES (
                     @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'ADJUST'::inventory_movement_type,
                     @Delta, 0, NULL, NULL, 'ADJUSTMENT', @LedgerId,
-                    @IdempotencyKey, @Now
+                    @IdempotencyKey, @Now,
+                    @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                 );
                 """,
                 new
@@ -750,6 +858,11 @@ internal sealed class InventoryLedger(
                     Delta = command.DeltaQuantity,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(command.Reason),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -836,12 +949,14 @@ internal sealed class InventoryLedger(
                 INSERT INTO inventory_ledger (
                     ledger_id, tenant_id, warehouse_id, bin_id, sku_id, layer_id, movement_type,
                     on_hand_delta, reserved_delta, unit_cost, currency, reference_type, reference_id,
-                    idempotency_key, created_at
+                    idempotency_key, created_at,
+                    actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                 )
                 VALUES (
                     @LedgerId, @TenantId, @WarehouseId, @BinId, @SkuId, @LayerId, 'RETURN'::inventory_movement_type,
                     @Qty, 0, @UnitCost, @Currency, 'RETURN', @OrderId,
-                    @IdempotencyKey, @Now
+                    @IdempotencyKey, @Now,
+                    @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                 );
                 """,
                 new
@@ -858,6 +973,11 @@ internal sealed class InventoryLedger(
                     command.OrderId,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -1004,11 +1124,13 @@ internal sealed class InventoryLedger(
                 """
                 INSERT INTO inventory_ledger (
                     ledger_id, tenant_id, warehouse_id, sku_id, movement_type,
-                    on_hand_delta, reserved_delta, reference_type, reference_id, idempotency_key, created_at
+                    on_hand_delta, reserved_delta, reference_type, reference_id, idempotency_key, created_at,
+                    actor_type, actor_id, on_behalf_of_user_id, correlation_id, reason_ref
                 )
                 VALUES (
                     @LedgerId, @TenantId, @WarehouseId, @SkuId, 'ADJUST',
-                    @Delta, 0, @RefType, @ReferenceId, @IdempotencyKey, @Now
+                    @Delta, 0, @RefType, @ReferenceId, @IdempotencyKey, @Now,
+                    @ActorType, @ActorId, @OnBehalfOfUserId, @CorrelationId, @ReasonRef
                 );
                 """,
                 new
@@ -1022,6 +1144,11 @@ internal sealed class InventoryLedger(
                     ReferenceId = command.SkuId,
                     command.IdempotencyKey,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    OnBehalfOfUserId,
+                    CorrelationId,
+                    ReasonRef = NormalizeReasonRef(),
                 },
                 tx.Transaction,
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -1108,6 +1235,7 @@ internal sealed class InventoryLedger(
         TenantId tenantId,
         Guid? skuId = null,
         int limit = 100,
+        Guid? referenceId = null,
         CancellationToken ct = default)
     {
         if (tenantId.IsEmpty)
@@ -1118,37 +1246,59 @@ internal sealed class InventoryLedger(
         var clampedLimit = Math.Clamp(limit, 1, 200);
         await using var conn = await dbRouter.OpenConnectionAsync(tenantId, ct).ConfigureAwait(false);
 
-        var sql = skuId.HasValue
-            ? """
-              SELECT ledger_id AS LedgerId, warehouse_id AS WarehouseId, bin_id AS BinId,
-                     sku_id AS SkuId, movement_type::text AS MovementType,
-                     on_hand_delta AS OnHandDelta, reserved_delta AS ReservedDelta,
-                     unit_cost AS UnitCost, currency AS Currency,
-                     reference_type AS ReferenceType, reference_id AS ReferenceId,
-                     created_at AS CreatedAt
-              FROM inventory_ledger
-              WHERE tenant_id = @TenantId AND sku_id = @SkuId
-              ORDER BY created_at DESC
-              LIMIT @Limit;
-              """
-            : """
-              SELECT ledger_id AS LedgerId, warehouse_id AS WarehouseId, bin_id AS BinId,
-                     sku_id AS SkuId, movement_type::text AS MovementType,
-                     on_hand_delta AS OnHandDelta, reserved_delta AS ReservedDelta,
-                     unit_cost AS UnitCost, currency AS Currency,
-                     reference_type AS ReferenceType, reference_id AS ReferenceId,
-                     created_at AS CreatedAt
-              FROM inventory_ledger
-              WHERE tenant_id = @TenantId
-              ORDER BY created_at DESC
-              LIMIT @Limit;
-              """;
+        const string selectCols = """
+            SELECT ledger_id AS LedgerId, warehouse_id AS WarehouseId, bin_id AS BinId,
+                   sku_id AS SkuId, movement_type::text AS MovementType,
+                   on_hand_delta AS OnHandDelta, reserved_delta AS ReservedDelta,
+                   unit_cost AS UnitCost, currency AS Currency,
+                   reference_type AS ReferenceType, reference_id AS ReferenceId,
+                   created_at AS CreatedAt,
+                   actor_type AS ActorType, actor_id AS ActorId,
+                   on_behalf_of_user_id AS OnBehalfOfUserId,
+                   correlation_id AS CorrelationId, reason_ref AS ReasonRef
+            FROM inventory_ledger
+            """;
 
-        var rows = await conn.QueryAsync<InventoryLedgerEntryDto>(
-            new CommandDefinition(sql, new { TenantId = tenantId.Value, SkuId = skuId, Limit = clampedLimit }, cancellationToken: ct))
+        var whereClause = (skuId.HasValue, referenceId.HasValue) switch
+        {
+            (true, true) => "WHERE tenant_id = @TenantId AND sku_id = @SkuId AND reference_id = @ReferenceId",
+            (true, false) => "WHERE tenant_id = @TenantId AND sku_id = @SkuId",
+            (false, true) => "WHERE tenant_id = @TenantId AND reference_id = @ReferenceId",
+            (false, false) => "WHERE tenant_id = @TenantId",
+        };
+
+        var sql = $"""
+            {selectCols}
+            {whereClause}
+            ORDER BY created_at DESC
+            LIMIT @Limit;
+            """;
+
+        var rows = await conn.QueryAsync<LedgerEntryRow>(
+            new CommandDefinition(
+                sql,
+                new { TenantId = tenantId.Value, SkuId = skuId, ReferenceId = referenceId, Limit = clampedLimit },
+                cancellationToken: ct))
             .ConfigureAwait(false);
 
-        return rows.AsList();
+        return rows.Select(r => new InventoryLedgerEntryDto(
+            r.LedgerId,
+            r.WarehouseId,
+            r.BinId,
+            r.SkuId,
+            r.MovementType,
+            r.OnHandDelta,
+            r.ReservedDelta,
+            r.UnitCost,
+            r.Currency,
+            r.ReferenceType,
+            r.ReferenceId,
+            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)),
+            r.ActorType,
+            r.ActorId,
+            r.OnBehalfOfUserId,
+            r.CorrelationId,
+            r.ReasonRef)).ToArray();
     }
 
     private static async Task<bool> TryClaimIdempotencyKeyAsync(
@@ -1181,7 +1331,7 @@ internal sealed class InventoryLedger(
         return claimed == 1;
     }
 
-    private static Task<int> InsertStockChangedOutboxAsync(
+    private Task<int> InsertStockChangedOutboxAsync(
         ITenantDbTransaction tx,
         TenantId tenantId,
         BalanceRow balance,
@@ -1190,7 +1340,7 @@ internal sealed class InventoryLedger(
         CancellationToken ct) =>
         InsertStockChangedOutboxBatchAsync(tx, tenantId, [balance], movementType, now, ct);
 
-    private static Task<int> InsertStockChangedOutboxBatchAsync(
+    private Task<int> InsertStockChangedOutboxBatchAsync(
         ITenantDbTransaction tx,
         TenantId tenantId,
         IReadOnlyList<BalanceRow> balances,
@@ -1227,10 +1377,12 @@ internal sealed class InventoryLedger(
                 """
                 INSERT INTO outbox_events (
                     event_id, tenant_id, aggregate_type, aggregate_id, event_type,
-                    schema_version, coalesce_key, payload, created_at
+                    schema_version, coalesce_key, payload, created_at,
+                    actor_type, actor_id, correlation_id, causation_id
                 )
                 SELECT e.event_id, @TenantId, 'InventoryBalance', e.aggregate_id, 'StockChanged',
-                       1, e.coalesce_key, e.payload::jsonb, @Now
+                       1, e.coalesce_key, e.payload::jsonb, @Now,
+                       @ActorType, @ActorId, @CorrelationId, @CausationId
                 FROM unnest(@EventIds::uuid[], @AggregateIds::uuid[], @CoalesceKeys::text[], @Payloads::text[])
                     AS e(event_id, aggregate_id, coalesce_key, payload);
                 """,
@@ -1242,10 +1394,23 @@ internal sealed class InventoryLedger(
                     CoalesceKeys = coalesceKeys,
                     Payloads = payloads,
                     Now = now,
+                    ActorType = ActorTypeToken,
+                    ActorId,
+                    CorrelationId,
+                    CausationId,
                 },
                 tx.Transaction,
                 cancellationToken: ct));
     }
+
+    private string ActorTypeToken => operationContext.CaptureProvenance().ActorType;
+    private Guid? ActorId => operationContext.CaptureProvenance().ActorId;
+    private Guid? OnBehalfOfUserId => operationContext.CaptureProvenance().OnBehalfOfUserId;
+    private string? CorrelationId => operationContext.CaptureProvenance().CorrelationId;
+    private string? CausationId => operationContext.CaptureProvenance().CausationId;
+
+    private string? NormalizeReasonRef(string? explicitReason = null) =>
+        operationContext.CaptureProvenance(explicitReason: explicitReason).ReasonRef;
 
     private static void ValidateTenantAndKey(TenantId tenantId, string idempotencyKey)
     {
@@ -1275,4 +1440,25 @@ internal sealed class InventoryLedger(
     private sealed record ReservationRow(long ReservedQty, long FulfilledQty, string Status);
 
     private sealed record CostLayerRow(Guid LayerId, long RemainingQty, decimal UnitCost, string Currency);
+
+    private sealed class LedgerEntryRow
+    {
+        public Guid LedgerId { get; init; }
+        public Guid WarehouseId { get; init; }
+        public Guid? BinId { get; init; }
+        public Guid SkuId { get; init; }
+        public string MovementType { get; init; } = string.Empty;
+        public long OnHandDelta { get; init; }
+        public long ReservedDelta { get; init; }
+        public decimal? UnitCost { get; init; }
+        public string? Currency { get; init; }
+        public string ReferenceType { get; init; } = string.Empty;
+        public Guid? ReferenceId { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public string ActorType { get; init; } = ActorTypes.System;
+        public Guid? ActorId { get; init; }
+        public Guid? OnBehalfOfUserId { get; init; }
+        public string? CorrelationId { get; init; }
+        public string? ReasonRef { get; init; }
+    }
 }

@@ -54,7 +54,11 @@ public sealed record AutomationExecutionLogDto(
     int HopCount,
     string Outcome,
     string Detail,
-    DateTimeOffset ExecutedAt);
+    DateTimeOffset ExecutedAt,
+    string ActorType = ActorTypes.Automation,
+    Guid? ActorId = null,
+    string? CorrelationId = null,
+    string? CausationId = null);
 
 /// <summary>
 /// Deep module facade for custom per-tenant order statuses and bounded IF/THEN automations (ADR-004).

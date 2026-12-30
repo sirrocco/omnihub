@@ -276,7 +276,8 @@ internal sealed class ShippingService(
                   safe_error_message, attempt_count, created_at, updated_at
               FROM shipments
               WHERE tenant_id = @TenantId AND order_id = @OrderId
-              ORDER BY created_at DESC;
+              ORDER BY created_at DESC
+              LIMIT 200;
               """
             : """
               SELECT
@@ -746,8 +747,10 @@ internal sealed class ShippingService(
                     .ToArray());
     }
 
-    private static ShipmentDto ToDto(ShipmentRow r, IReadOnlyList<ShipmentParcelDto> parcels) =>
-        new(
+    private static ShipmentDto ToDto(ShipmentRow r, IReadOnlyList<ShipmentParcelDto> parcels)
+    {
+        var hasLabel = !string.IsNullOrWhiteSpace(r.label_storage_key);
+        return new(
             r.shipment_id,
             r.order_id,
             r.carrier_code,
@@ -759,7 +762,7 @@ internal sealed class ShippingService(
             r.carrier_ref,
             r.label_format,
             r.label_paper_size,
-            !string.IsNullOrWhiteSpace(r.label_storage_key),
+            hasLabel,
             r.weight_kg,
             r.cod_amount,
             r.currency,
@@ -772,13 +775,50 @@ internal sealed class ShippingService(
             r.attempt_count,
             r.created_at,
             r.updated_at,
-            parcels);
+            parcels,
+            ComputeAllowedActions(r.status, hasLabel, r.tracking_number));
+    }
+
+    private static IReadOnlyList<OperationalAffordance> ComputeAllowedActions(
+        string status,
+        bool hasLabel,
+        string? trackingNumber) => status switch
+    {
+        "PENDING" or "RETRY_SCHEDULED" =>
+        [
+            new("wait_dispatch", "Shipment is queued for asynchronous carrier label creation."),
+            new("cancel_shipment", "Cancel shipment before label creation completes."),
+        ],
+        "DISPATCHING" =>
+        [
+            new("wait_dispatch", "Carrier booking is currently in progress; do not create a duplicate shipment.", Blocked: true, BlockedReason: "Carrier request in flight."),
+        ],
+        "RECONCILING" or "RECONCILING_ACTIVE" =>
+        [
+            new("wait_reconciliation", "Carrier timed out; reconciling by idempotency key. Never create a duplicate shipment.", Blocked: true, BlockedReason: "UncertainTimeout reconciliation active (ADR-003)."),
+        ],
+        "CREATED" =>
+        [
+            .. (hasLabel ? [new OperationalAffordance("download_label", "Download the generated PDF/ZPL shipping label.")] : Array.Empty<OperationalAffordance>()),
+            .. (!string.IsNullOrWhiteSpace(trackingNumber) ? [new OperationalAffordance("cancel_shipment", "Request carrier label cancellation.")] : Array.Empty<OperationalAffordance>()),
+        ],
+        "CANCEL_PENDING" or "CANCELLING" =>
+        [
+            new("wait_cancellation", "Carrier label cancellation is in progress.", Blocked: true, BlockedReason: "Cancellation request in flight."),
+        ],
+        "FAILED_PERMANENT" =>
+        [
+            new("fix_and_recreate_shipment", "Inspect safeErrorMessage, fix recipient/parcel fields, and submit a new shipment with a new idempotencyKey."),
+            new("cancel_shipment", "Archive this failed shipment."),
+        ],
+        _ => [],
+    };
 
     private static string? FirstNonEmpty(params string?[] candidates) =>
         candidates.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim();
 
     private static string Truncate(string value, int maxLen) =>
-        string.IsNullOrEmpty(value) || value.Length <= maxLen ? value : value[..maxLen];
+        DiagnosticSanitizer.SanitizeDiagnosticText(value, maxLen);
 
     private sealed class ShipmentRow
     {

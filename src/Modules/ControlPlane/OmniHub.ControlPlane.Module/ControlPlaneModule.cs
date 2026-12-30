@@ -17,6 +17,7 @@ public static class ControlPlaneModule
     public static IServiceCollection AddControlPlaneModule(this IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<IOperationContext, DefaultOperationContext>();
         services.AddControlPlaneMigrations(typeof(ControlPlaneModule).Assembly);
         services.AddDataProtection().SetApplicationName("OmniHub");
         services.AddSingleton<IConfigureOptions<KeyManagementOptions>, ConfigurePostgresDataProtectionKeys>();
@@ -35,13 +36,13 @@ public static class ControlPlaneModule
         {
             var tenant = await directory.CreateTenantAsync(cmd, ct).ConfigureAwait(false);
             return TypedResults.Created($"/api/tenants/by-slug/{tenant.Slug}", tenant);
-        });
+        }).WithMetadata(OperationRiskMetadata.FinancialOrSecurityImpact);
 
         group.MapGet("/by-slug/{slug}", async (string slug, ITenantDirectory directory, CancellationToken ct) =>
         {
             var tenant = await directory.FindBySlugAsync(slug, ct).ConfigureAwait(false);
             return tenant is null ? Results.NotFound() : TypedResults.Ok(tenant);
-        });
+        }).WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPut("/{tenantId:guid}/execution-mode", async (
             Guid tenantId,
@@ -51,7 +52,7 @@ public static class ControlPlaneModule
         {
             var updated = await directory.SetExecutionModeAsync(new TenantId(tenantId), req.ExecutionMode, ct).ConfigureAwait(false);
             return updated is null ? Results.NotFound() : TypedResults.Ok(updated);
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentFinancialOrSecurityImpact);
 
         // Platform-admin / BFF identity endpoints (protected by X-OmniHub-Admin-Key or PlatformAdmin session in OmniHub.Api)
         group.MapPost("/{tenantId:guid}/members", async (
@@ -72,10 +73,10 @@ public static class ControlPlaneModule
                     req.MustChangePassword),
                 ct).ConfigureAwait(false);
             return TypedResults.Created($"/api/tenants/{tenantId:D}/members/{created.UserId:D}", created);
-        });
+        }).WithMetadata(OperationRiskMetadata.FinancialOrSecurityImpact);
 
         // Internal BFF-only identity RPCs (gated EXCLUSIVELY by X-OmniHub-Admin-Key in OmniHub.Api; never exposed via EdgeProxy)
-        var internalAuth = endpoints.MapGroup("/internal/auth").WithTags("InternalAuth");
+        var internalAuth = endpoints.MapGroup("/internal/auth").WithTags("InternalAuth").ExcludeFromDescription();
 
         internalAuth.MapPost("/authenticate", async (
             AuthenticateCommand cmd,
@@ -123,7 +124,8 @@ public static class ControlPlaneModule
         // Tenant-scoped Team & RBAC management endpoints (UsersManage enforced centrally via RequiredPermissionMetadata)
         var teamGroup = endpoints.MapGroup("/api/team")
             .WithTags("Team")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.UsersManage));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.UsersManage))
+            .WithMetadata(OperationRiskMetadata.FinancialOrSecurityImpact);
 
         teamGroup.MapGet("/members", async (
             ITenantContext tenant,
@@ -133,12 +135,11 @@ public static class ControlPlaneModule
             var members = await identity.ListMembersAsync(tenant.TenantId, ct).ConfigureAwait(false);
             // Redact global isPlatformAdmin flag on tenant-scoped responses to prevent privilege discovery.
             return Results.Ok(members.Select(m => m with { IsPlatformAdmin = false }).ToArray());
-        });
+        }).WithMetadata(OperationRiskMetadata.ReadOnly);
 
         teamGroup.MapPost("/members", async (
             TenantProvisionMemberRequest req,
             ITenantContext tenant,
-            IUserContext user,
             IIdentityService identity,
             CancellationToken ct) =>
         {
@@ -151,8 +152,7 @@ public static class ControlPlaneModule
                     req.Role,
                     req.ExtraPermissions,
                     IsPlatformAdmin: false, // Tenant Admins can never grant Platform Admin
-                    MustChangePassword: true,
-                    ActorUserId: user.UserId),
+                    MustChangePassword: true),
                 ct).ConfigureAwait(false);
 
             return Results.Created($"/api/team/members/{created.UserId:D}", created with { IsPlatformAdmin = false });
@@ -162,7 +162,6 @@ public static class ControlPlaneModule
             Guid userId,
             TenantUpdateMemberRequest req,
             ITenantContext tenant,
-            IUserContext user,
             IIdentityService identity,
             CancellationToken ct) =>
         {
@@ -172,23 +171,21 @@ public static class ControlPlaneModule
                     userId,
                     req.Role,
                     req.ExtraPermissions,
-                    req.Disabled,
-                    ActorUserId: user.UserId),
+                    req.Disabled),
                 ct).ConfigureAwait(false);
 
             return updated is null ? Results.NotFound() : Results.Ok(updated with { IsPlatformAdmin = false });
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentFinancialOrSecurityImpact);
 
         teamGroup.MapPost("/members/{userId:guid}/reset-password", async (
             Guid userId,
             TenantResetPasswordRequest req,
             ITenantContext tenant,
-            IUserContext user,
             IIdentityService identity,
             CancellationToken ct) =>
         {
             var ok = await identity.ResetMemberPasswordAsync(
-                new ResetMemberPasswordCommand(tenant.TenantId, userId, req.TemporaryPassword, ActorUserId: user.UserId),
+                new ResetMemberPasswordCommand(tenant.TenantId, userId, req.TemporaryPassword),
                 ct).ConfigureAwait(false);
 
             return ok ? Results.NoContent() : Results.NotFound();
@@ -197,13 +194,12 @@ public static class ControlPlaneModule
         teamGroup.MapPost("/members/{userId:guid}/revoke-sessions", async (
             Guid userId,
             ITenantContext tenant,
-            IUserContext user,
             IIdentityService identity,
             CancellationToken ct) =>
         {
-            var revoked = await identity.RevokeAllUserSessionsAsync(userId, tenant.TenantId, user.UserId, ct).ConfigureAwait(false);
+            var revoked = await identity.RevokeAllUserSessionsAsync(userId, tenant.TenantId, ct: ct).ConfigureAwait(false);
             return Results.Ok(new { revoked });
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentFinancialOrSecurityImpact);
 
         return endpoints;
     }

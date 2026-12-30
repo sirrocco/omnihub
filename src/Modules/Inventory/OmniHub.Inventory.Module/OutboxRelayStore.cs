@@ -27,7 +27,11 @@ internal sealed class OutboxRelayStore(
                        event_type AS EventType,
                        coalesce_key AS CoalesceKey,
                        payload::text AS PayloadJson,
-                       created_at AS CreatedAt
+                       created_at AS CreatedAt,
+                       actor_type AS ActorType,
+                       actor_id AS ActorId,
+                       correlation_id AS CorrelationId,
+                       causation_id AS CausationId
                 FROM outbox_events
                 WHERE published_at IS NULL
                 ORDER BY seq_id ASC
@@ -45,7 +49,11 @@ internal sealed class OutboxRelayStore(
             r.EventType,
             r.CoalesceKey,
             r.PayloadJson,
-            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)))).ToArray();
+            new DateTimeOffset(DateTime.SpecifyKind(r.CreatedAt, DateTimeKind.Utc)),
+            r.ActorType,
+            r.ActorId,
+            r.CorrelationId,
+            r.CausationId)).ToArray();
     }
 
     public async Task MarkPublishedAsync(string cellId, IReadOnlyList<long> seqIds, CancellationToken ct = default)
@@ -78,5 +86,9 @@ internal sealed class OutboxRelayStore(
         string EventType,
         string? CoalesceKey,
         string PayloadJson,
-        DateTime CreatedAt);
+        DateTime CreatedAt,
+        string ActorType,
+        Guid? ActorId,
+        string? CorrelationId,
+        string? CausationId);
 }

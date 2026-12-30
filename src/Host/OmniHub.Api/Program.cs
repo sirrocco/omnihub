@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.OpenApi;
 using OmniHub.Api;
 using OmniHub.Automation.Module;
 using OmniHub.Catalog.Module;
@@ -25,10 +27,48 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<HttpIdentityContext>();
 builder.Services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<HttpIdentityContext>());
 builder.Services.AddScoped<IUserContext>(sp => sp.GetRequiredService<HttpIdentityContext>());
+builder.Services.AddScoped<IOperationContext>(sp => sp.GetRequiredService<HttpIdentityContext>());
 builder.Services.AddSingleton(new ActivitySource("OmniHub.Api"));
-builder.Services.AddProblemDetails();
+builder.Services.AddProblemDetails(options =>
+{
+    options.CustomizeProblemDetails = ctx =>
+    {
+        var opContext = ctx.HttpContext.RequestServices.GetService<IOperationContext>();
+        var status = ctx.ProblemDetails.Status ?? ctx.HttpContext.Response.StatusCode;
+        ctx.ProblemDetails.Extensions.TryAdd("code", MapDefaultErrorCode(status));
+        ctx.ProblemDetails.Extensions.TryAdd("retryable", status >= 500 || status == StatusCodes.Status429TooManyRequests);
+        ctx.ProblemDetails.Extensions.TryAdd("correlationId", opContext?.CorrelationId ?? ctx.HttpContext.TraceIdentifier);
+    };
+});
 builder.Services.AddSignalR();
-builder.Services.AddOpenApi();
+builder.Services.AddOpenApi(options =>
+{
+    options.AddOperationTransformer((operation, context, _) =>
+    {
+        var metadata = context.Description.ActionDescriptor.EndpointMetadata;
+        var riskMeta = metadata.OfType<OperationRiskMetadata>().LastOrDefault();
+        var permMeta = metadata.OfType<RequiredPermissionMetadata>().LastOrDefault();
+
+        if (riskMeta is not null || permMeta is not null)
+        {
+            operation.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal);
+            if (riskMeta is not null)
+            {
+                operation.Extensions["x-omnihub-risk-tier"] = new JsonNodeExtension(JsonValue.Create(riskMeta.Tier.ToString())!);
+                operation.Extensions["x-omnihub-idempotency-mode"] = new JsonNodeExtension(JsonValue.Create(riskMeta.IdempotencyMode.ToString())!);
+                operation.Extensions["x-omnihub-idempotent"] = new JsonNodeExtension(JsonValue.Create(riskMeta.IsIdempotent)!);
+            }
+
+            if (permMeta is not null)
+            {
+                operation.Extensions["x-omnihub-permission"] = new JsonNodeExtension(
+                    JsonValue.Create(permMeta.Permission ?? "any-tenant-member")!);
+            }
+        }
+
+        return Task.CompletedTask;
+    });
+});
 
 builder.AddOmniHubObservability(
     "OmniHub.Api",
@@ -49,69 +89,84 @@ builder.Services
 
 var app = builder.Build();
 
-// Secure by Design: never leak stack traces, SQL constraints, or internal details to HTTP callers.
+// Baseline HTTP security headers (OWASP ASVS) & ADR-007 correlation propagation.
+// Runs before UseExceptionHandler and is also re-applied on exception responses (Response.Clear wipes headers).
+app.Use(async (context, next) =>
+{
+    ApplyBaselineHeaders(context);
+
+    var opContext = context.RequestServices.GetRequiredService<IOperationContext>();
+    Activity.Current?.SetTag("omnihub.correlation_id", opContext.CorrelationId);
+
+    await next();
+});
+
+// Secure by Design & ADR-007: never leak stack traces, SQL constraints, or internal details;
+// always attach stable machine-actionable code, retryable flag, correlationId, and security headers.
 app.UseExceptionHandler(exceptionApp =>
 {
     exceptionApp.Run(async context =>
     {
         var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-        var (statusCode, title) = exception switch
+        var (statusCode, title, errorCode, retryable, suggestedAction) = exception switch
         {
-            UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "Access denied."),
-            ArgumentException => (StatusCodes.Status400BadRequest, "Invalid request parameters."),
-            InvalidOperationException => (StatusCodes.Status409Conflict, "Operation could not be completed."),
-            _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred."),
+            DomainOperationException dom => (dom.SuggestedHttpStatus, dom.Message, dom.ErrorCode, dom.Retryable, dom.SuggestedAction),
+            BadHttpRequestException => (StatusCodes.Status400BadRequest, "Malformed request payload.", OmniHubErrorCodes.ValidationFailed, false, (string?)null),
+            UnauthorizedAccessException => (StatusCodes.Status403Forbidden, "Access denied.", OmniHubErrorCodes.Forbidden, false, (string?)null),
+            ArgumentException => (StatusCodes.Status400BadRequest, "Invalid request parameters.", OmniHubErrorCodes.ValidationFailed, false, (string?)null),
+            InvalidOperationException => (StatusCodes.Status409Conflict, "Operation could not be completed.", OmniHubErrorCodes.Conflict, false, (string?)null),
+            _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred.", OmniHubErrorCodes.InternalError, true, (string?)null),
         };
 
-        context.Response.StatusCode = statusCode;
-        await Results.Problem(title: title, statusCode: statusCode).ExecuteAsync(context);
+        await WriteProblemAsync(context, statusCode, title, errorCode, retryable, suggestedAction).ConfigureAwait(false);
     });
 });
 
-// Baseline HTTP security headers (OWASP ASVS).
-app.Use(async (context, next) =>
-{
-    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    context.Response.Headers["X-Frame-Options"] = "DENY";
-    context.Response.Headers["Referrer-Policy"] = "no-referrer";
-    await next();
-});
-
-// Fail-closed security & RBAC boundary enforcement:
+// Fail-closed security, RBAC, and ADR-007 OperationRiskMetadata enforcement:
 // 1. /internal/worker/* requires a valid X-OmniHub-Worker-Key (constant-time comparison).
 // 2. /internal/auth/* requires X-OmniHub-Admin-Key ONLY (never browser sessions).
-// 3. /api/tenants/* requires X-OmniHub-Admin-Key OR an authenticated Platform Admin session.
+// 3. /api/tenants/* requires X-OmniHub-Admin-Key OR an authenticated Platform Admin session + OperationRiskMetadata.
 // 4. All other /api/* and /hubs/* routes require a verified TenantId + UserContext (HMAC-signed by EdgeProxy)
-//    and enforce must-change-password + fail-closed endpoint-metadata permissions.
+//    and enforce must-change-password + fail-closed RequiredPermissionMetadata + OperationRiskMetadata.
 app.Use(async (context, next) =>
 {
-    var path = context.Request.Path.Value ?? string.Empty;
+    var path = context.Request.Path;
     var config = context.RequestServices.GetRequiredService<IConfiguration>();
     var env = context.RequestServices.GetRequiredService<IHostEnvironment>();
 
-    if (path.StartsWith("/internal/worker", StringComparison.OrdinalIgnoreCase))
+    if (path.StartsWithSegments("/internal/worker", StringComparison.OrdinalIgnoreCase))
     {
         var expectedWorkerKey = config["Security:WorkerApiKey"];
         var providedWorkerKey = context.Request.Headers["X-OmniHub-Worker-Key"].FirstOrDefault();
         if (!FixedTimeSecretEquals(expectedWorkerKey, providedWorkerKey))
         {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await Results.Problem(title: "Worker authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            await WriteProblemAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                "Worker authentication required.",
+                OmniHubErrorCodes.AuthRequired,
+                retryable: false).ConfigureAwait(false);
             return;
         }
 
+        context.Items[HttpIdentityContext.WorkerAuthenticatedItemKey] = true;
+        Activity.Current?.SetTag("omnihub.actor_type", ActorTypes.Worker);
         await next();
         return;
     }
 
-    if (path.StartsWith("/internal/auth", StringComparison.OrdinalIgnoreCase))
+    if (path.StartsWithSegments("/internal/auth", StringComparison.OrdinalIgnoreCase))
     {
         var expectedAdminKey = config["Security:ControlPlaneAdminKey"];
         var providedAdminKey = context.Request.Headers["X-OmniHub-Admin-Key"].FirstOrDefault();
         if (!FixedTimeSecretEquals(expectedAdminKey, providedAdminKey))
         {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await Results.Problem(title: "Internal BFF authentication required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            await WriteProblemAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                "Internal BFF authentication required.",
+                OmniHubErrorCodes.AuthRequired,
+                retryable: false).ConfigureAwait(false);
             return;
         }
 
@@ -119,12 +174,12 @@ app.Use(async (context, next) =>
         return;
     }
 
-    if (path.StartsWith("/api/tenants", StringComparison.OrdinalIgnoreCase))
+    if (path.StartsWithSegments("/api/tenants", StringComparison.OrdinalIgnoreCase))
     {
         var allowDevOpenSlugLookup = env.IsDevelopment()
                                      && config.GetValue("Security:AllowUnsignedTenantHeader", false)
                                      && HttpMethods.IsGet(context.Request.Method)
-                                     && path.StartsWith("/api/tenants/by-slug/", StringComparison.OrdinalIgnoreCase);
+                                     && path.StartsWithSegments("/api/tenants/by-slug", StringComparison.OrdinalIgnoreCase);
 
         if (!allowDevOpenSlugLookup)
         {
@@ -137,44 +192,68 @@ app.Use(async (context, next) =>
 
             if (!isValidAdminKey && !isPlatformAdminSession)
             {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await Results.Problem(title: "Control plane authorization required.", statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+                await WriteProblemAsync(
+                    context,
+                    StatusCodes.Status401Unauthorized,
+                    "Control plane authorization required.",
+                    OmniHubErrorCodes.AuthRequired,
+                    retryable: false).ConfigureAwait(false);
                 return;
             }
+        }
+
+        var tenantEndpoint = context.GetEndpoint();
+        if (tenantEndpoint is not null && tenantEndpoint.Metadata.GetMetadata<OperationRiskMetadata>() is null)
+        {
+            await WriteProblemAsync(
+                context,
+                StatusCodes.Status403Forbidden,
+                "Endpoint risk classification is missing.",
+                OmniHubErrorCodes.UnclassifiedEndpoint,
+                retryable: false).ConfigureAwait(false);
+            return;
         }
 
         await next();
         return;
     }
 
-    var isApiRoute = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
-    var isHubRoute = path.StartsWith("/hubs/", StringComparison.OrdinalIgnoreCase);
+    var isApiRoute = path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+    var isHubRoute = path.StartsWithSegments("/hubs", StringComparison.OrdinalIgnoreCase);
     if (isApiRoute || isHubRoute)
     {
         var tenantContext = context.RequestServices.GetRequiredService<ITenantContext>();
         if (tenantContext.TenantId.IsEmpty)
         {
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await Results.Problem(
-                title: "Authenticated tenant context is required.",
-                statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+            await WriteProblemAsync(
+                context,
+                StatusCodes.Status401Unauthorized,
+                "Authenticated tenant context is required.",
+                OmniHubErrorCodes.AuthRequired,
+                retryable: false).ConfigureAwait(false);
             return;
         }
 
         var userContext = context.RequestServices.GetRequiredService<IUserContext>();
         if (userContext.MustChangePassword)
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await Results.Problem(
-                title: "Password change required before accessing workspace.",
-                statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+            await WriteProblemAsync(
+                context,
+                StatusCodes.Status403Forbidden,
+                "Password change required before accessing workspace.",
+                OmniHubErrorCodes.PasswordChangeRequired,
+                retryable: false,
+                suggestedAction: "change_password").ConfigureAwait(false);
             return;
         }
 
+        var opContext = context.RequestServices.GetRequiredService<IOperationContext>();
+        Activity.Current?.SetTag("omnihub.actor_type", opContext.Actor.TypeToken);
+
         if (isApiRoute)
         {
-            // Fail-closed endpoint metadata RBAC: every /api/* endpoint must explicitly declare
-            // RequiredPermissionMetadata (either a specific permission or AnyTenantMember).
+            // Fail-closed endpoint metadata RBAC & ADR-007 risk classification:
+            // every /api/* endpoint must explicitly declare BOTH RequiredPermissionMetadata and OperationRiskMetadata.
             var endpoint = context.GetEndpoint();
             if (endpoint is not null)
             {
@@ -182,10 +261,24 @@ app.Use(async (context, next) =>
                 if (permMeta is null ||
                     (permMeta.Permission is not null && !userContext.HasPermission(permMeta.Permission)))
                 {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    await Results.Problem(
-                        title: "Insufficient permissions for this operation.",
-                        statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+                    await WriteProblemAsync(
+                        context,
+                        StatusCodes.Status403Forbidden,
+                        "Insufficient permissions for this operation.",
+                        OmniHubErrorCodes.Forbidden,
+                        retryable: false).ConfigureAwait(false);
+                    return;
+                }
+
+                var riskMeta = endpoint.Metadata.GetMetadata<OperationRiskMetadata>();
+                if (riskMeta is null)
+                {
+                    await WriteProblemAsync(
+                        context,
+                        StatusCodes.Status403Forbidden,
+                        "Endpoint risk classification is missing.",
+                        OmniHubErrorCodes.UnclassifiedEndpoint,
+                        retryable: false).ConfigureAwait(false);
                     return;
                 }
             }
@@ -224,10 +317,64 @@ app.MapOrdersEndpoints();
 app.MapShippingEndpoints();
 app.MapAutomationEndpoints();
 app.MapInvoicingEndpoints();
+app.MapDiagnosticEndpoints();
 app.MapInternalWorkerEndpoints();
 app.MapHub<OperationsHub>("/hubs/operations");
 
 app.Run();
+
+static void ApplyBaselineHeaders(HttpContext context)
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+
+    var opContext = context.RequestServices.GetService<IOperationContext>();
+    context.Response.Headers[EdgeIdentitySigner.CorrelationIdHeader] =
+        opContext?.CorrelationId ?? context.TraceIdentifier;
+}
+
+static string MapDefaultErrorCode(int statusCode) => statusCode switch
+{
+    StatusCodes.Status400BadRequest => OmniHubErrorCodes.ValidationFailed,
+    StatusCodes.Status401Unauthorized => OmniHubErrorCodes.AuthRequired,
+    StatusCodes.Status403Forbidden => OmniHubErrorCodes.Forbidden,
+    StatusCodes.Status404NotFound => OmniHubErrorCodes.NotFound,
+    StatusCodes.Status409Conflict => OmniHubErrorCodes.Conflict,
+    _ => OmniHubErrorCodes.InternalError,
+};
+
+static Task WriteProblemAsync(
+    HttpContext context,
+    int statusCode,
+    string title,
+    string errorCode,
+    bool retryable,
+    string? suggestedAction = null)
+{
+    ApplyBaselineHeaders(context);
+
+    var opContext = context.RequestServices.GetService<IOperationContext>();
+    var correlationId = opContext?.CorrelationId ?? context.TraceIdentifier;
+
+    var extensions = new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        ["code"] = errorCode,
+        ["retryable"] = retryable,
+        ["correlationId"] = correlationId,
+    };
+
+    if (!string.IsNullOrWhiteSpace(suggestedAction))
+    {
+        extensions["suggestedAction"] = suggestedAction;
+    }
+
+    context.Response.StatusCode = statusCode;
+    return Results.Problem(
+        title: title,
+        statusCode: statusCode,
+        extensions: extensions).ExecuteAsync(context);
+}
 
 static bool FixedTimeSecretEquals(string? expected, string? provided)
 {
@@ -246,8 +393,10 @@ internal sealed class HttpIdentityContext(
     IHttpContextAccessor accessor,
     IConfiguration configuration,
     IHostEnvironment environment,
-    TimeProvider timeProvider) : ITenantContext, IUserContext
+    TimeProvider timeProvider) : ITenantContext, IUserContext, IOperationContext
 {
+    public const string WorkerAuthenticatedItemKey = "OmniHub.WorkerAuthenticated";
+
     private static readonly TimeSpan MaxEdgeSignatureSkew = TimeSpan.FromMinutes(5);
     private static readonly HashSet<string> EmptyPermissions = new(StringComparer.Ordinal);
     private static readonly HashSet<string> AllPermissions = new(TenantPermissions.All, StringComparer.Ordinal);
@@ -260,6 +409,9 @@ internal sealed class HttpIdentityContext(
     private bool _isPlatformAdmin;
     private bool _mustChangePassword;
     private IReadOnlySet<string> _permissions = EmptyPermissions;
+    private ActorIdentity _actor = ActorIdentity.System;
+    private string? _correlationId;
+    private string? _causationId;
 
     public TenantId TenantId { get { EnsureResolved(); return _tenantId; } }
     public string? TenantSlug { get { EnsureResolved(); return _tenantSlug; } }
@@ -268,6 +420,63 @@ internal sealed class HttpIdentityContext(
     public bool IsPlatformAdmin { get { EnsureResolved(); return _isPlatformAdmin; } }
     public bool MustChangePassword { get { EnsureResolved(); return _mustChangePassword; } }
     public IReadOnlySet<string> Permissions { get { EnsureResolved(); return _permissions; } }
+
+    public ActorIdentity Actor
+    {
+        get
+        {
+            var httpContext = accessor.HttpContext;
+            if (httpContext?.Items.ContainsKey(WorkerAuthenticatedItemKey) == true)
+            {
+                return ActorIdentity.Worker;
+            }
+
+            EnsureResolved();
+            return _actor;
+        }
+    }
+
+    public string CorrelationId
+    {
+        get
+        {
+            if (_correlationId is not null)
+            {
+                return _correlationId;
+            }
+
+            var headerValue = accessor.HttpContext?.Request.Headers[EdgeIdentitySigner.CorrelationIdHeader].FirstOrDefault();
+            var sanitized = DiagnosticSanitizer.SanitizeCorrelationId(headerValue);
+            if (sanitized is not null)
+            {
+                _correlationId = sanitized;
+                return _correlationId;
+            }
+
+            _correlationId = OperationContextExtensions.ResolveActiveTraceId() ?? Guid.CreateVersion7().ToString("N");
+            return _correlationId;
+        }
+    }
+
+    public string? CausationId
+    {
+        get
+        {
+            if (_causationId is not null)
+            {
+                return _causationId;
+            }
+
+            var httpContext = accessor.HttpContext;
+            if (httpContext?.Items.ContainsKey(WorkerAuthenticatedItemKey) == true)
+            {
+                var headerValue = httpContext.Request.Headers[EdgeIdentitySigner.CausationIdHeader].FirstOrDefault();
+                _causationId = DiagnosticSanitizer.SanitizeCorrelationId(headerValue);
+            }
+
+            return _causationId;
+        }
+    }
 
     private void EnsureResolved()
     {
@@ -288,7 +497,7 @@ internal sealed class HttpIdentityContext(
         var providedSig = httpContext.Request.Headers[EdgeIdentitySigner.SignatureHeader].FirstOrDefault();
         var providedTs = httpContext.Request.Headers[EdgeIdentitySigner.TimestampHeader].FirstOrDefault();
 
-        // Production path: verify full-claim HMAC-SHA256 signature stamped by OmniHub.EdgeProxy.
+        // Production path: verify full-claim HMAC-SHA256 signature stamped by OmniHub.EdgeProxy (including actor provenance).
         if (!string.IsNullOrWhiteSpace(edgeSigningKey) &&
             !string.IsNullOrWhiteSpace(providedSig) &&
             EdgeIdentitySigner.TryParseTimestamp(providedTs, out var unixSeconds))
@@ -303,6 +512,33 @@ internal sealed class HttpIdentityContext(
             var isPlatformAdmin = string.Equals(httpContext.Request.Headers[EdgeIdentitySigner.PlatformAdminHeader].FirstOrDefault(), "1", StringComparison.Ordinal);
             var mustChangePassword = string.Equals(httpContext.Request.Headers[EdgeIdentitySigner.MustChangePasswordHeader].FirstOrDefault(), "1", StringComparison.Ordinal);
 
+            var rawActorType = httpContext.Request.Headers[EdgeIdentitySigner.ActorTypeHeader].FirstOrDefault();
+            ActorType actorType;
+            if (string.IsNullOrWhiteSpace(rawActorType))
+            {
+                actorType = ActorType.Human;
+            }
+            else if (!ActorTypes.TryParse(rawActorType, out actorType))
+            {
+                // Fail closed on unrecognized actor type header.
+                return;
+            }
+
+            var actorTypeToken = ActorTypes.ToStorageToken(actorType);
+
+            var rawObo = httpContext.Request.Headers[EdgeIdentitySigner.OnBehalfOfUserIdHeader].FirstOrDefault();
+            Guid? onBehalfOfUserId = null;
+            if (!string.IsNullOrWhiteSpace(rawObo))
+            {
+                if (!Guid.TryParse(rawObo, out var parsedObo) || parsedObo == Guid.Empty)
+                {
+                    // Fail closed on malformed delegation header.
+                    return;
+                }
+
+                onBehalfOfUserId = parsedObo;
+            }
+
             if (!EdgeIdentitySigner.VerifySignature(
                     edgeSigningKey,
                     parsedTenantId,
@@ -314,7 +550,9 @@ internal sealed class HttpIdentityContext(
                     unixSeconds,
                     providedSig,
                     timeProvider.GetUtcNow(),
-                    MaxEdgeSignatureSkew))
+                    MaxEdgeSignatureSkew,
+                    actorTypeToken,
+                    onBehalfOfUserId))
             {
                 return;
             }
@@ -328,6 +566,7 @@ internal sealed class HttpIdentityContext(
             _permissions = string.IsNullOrWhiteSpace(permsCsv)
                 ? EmptyPermissions
                 : new HashSet<string>(permsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
+            _actor = new ActorIdentity(actorType, parsedUserId, onBehalfOfUserId);
             return;
         }
 
@@ -338,6 +577,7 @@ internal sealed class HttpIdentityContext(
             _tenantSlug = slug;
             _isAuthenticated = true;
             _permissions = AllPermissions;
+            _actor = new ActorIdentity(ActorType.Human);
         }
     }
 }

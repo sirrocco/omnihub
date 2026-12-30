@@ -166,6 +166,10 @@ public static class EdgeIdentitySigner
     public const string UserPermissionsHeader = "X-User-Permissions";
     public const string PlatformAdminHeader = "X-Platform-Admin";
     public const string MustChangePasswordHeader = "X-Must-Change-Password";
+    public const string ActorTypeHeader = "X-Actor-Type";
+    public const string OnBehalfOfUserIdHeader = "X-On-Behalf-Of-User-Id";
+    public const string CorrelationIdHeader = "X-Correlation-Id";
+    public const string CausationIdHeader = "X-Causation-Id";
     public const string TimestampHeader = "X-OmniHub-Edge-Timestamp";
     public const string SignatureHeader = "X-OmniHub-Edge-Sig";
 
@@ -177,11 +181,18 @@ public static class EdgeIdentitySigner
         UserPermissionsHeader,
         PlatformAdminHeader,
         MustChangePasswordHeader,
+        ActorTypeHeader,
+        OnBehalfOfUserIdHeader,
+        CausationIdHeader,
         TimestampHeader,
         SignatureHeader,
         "X-OmniHub-Worker-Key",
         "X-OmniHub-Admin-Key",
     ];
+
+    private const string SignatureVersionPrefix = "v2:";
+    private static readonly long MinUnixSeconds = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long MaxUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
     public static string BuildCanonicalPermissions(IEnumerable<string> permissions) =>
         string.Join(',', permissions.OrderBy(p => p, StringComparer.Ordinal));
@@ -194,12 +205,23 @@ public static class EdgeIdentitySigner
         bool isPlatformAdmin,
         bool mustChangePassword,
         string permissionsCsv,
-        long unixTimestampSeconds)
+        long unixTimestampSeconds,
+        string actorType = ActorTypes.Human,
+        Guid? onBehalfOfUserId = null)
     {
+        if (!ActorTypes.TryParse(actorType, out var parsedActorType))
+        {
+            throw new ArgumentException($"Unsupported actorType '{actorType}'.", nameof(actorType));
+        }
+
         var platformFlag = isPlatformAdmin ? "1" : "0";
         var mustChangeFlag = mustChangePassword ? "1" : "0";
-        var payload = $"{tenantId:D}:{tenantSlug}:{userId:D}:{platformFlag}:{mustChangeFlag}:{permissionsCsv}:{unixTimestampSeconds}";
-        return Convert.ToHexStringLower(
+        var normalizedActorType = ActorTypes.ToStorageToken(parsedActorType);
+        var oboToken = onBehalfOfUserId is { } obo && obo != Guid.Empty ? obo.ToString("D") : string.Empty;
+
+        // Versioned newline-delimited framing prevents ambiguity with colons inside permission tokens (e.g. orders:read).
+        var payload = $"v2\n{tenantId:D}\n{tenantSlug}\n{userId:D}\n{platformFlag}\n{mustChangeFlag}\n{permissionsCsv}\n{normalizedActorType}\n{oboToken}\n{unixTimestampSeconds}";
+        return SignatureVersionPrefix + Convert.ToHexStringLower(
             HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingKey), Encoding.UTF8.GetBytes(payload)));
     }
 
@@ -214,8 +236,20 @@ public static class EdgeIdentitySigner
         long unixTimestampSeconds,
         string providedSignature,
         DateTimeOffset now,
-        TimeSpan maxSkew)
+        TimeSpan maxSkew,
+        string actorType = ActorTypes.Human,
+        Guid? onBehalfOfUserId = null)
     {
+        if (unixTimestampSeconds < MinUnixSeconds || unixTimestampSeconds > MaxUnixSeconds)
+        {
+            return false;
+        }
+
+        if (!ActorTypes.TryParse(actorType, out _))
+        {
+            return false;
+        }
+
         var signedAt = DateTimeOffset.FromUnixTimeSeconds(unixTimestampSeconds);
         if (Math.Abs((now - signedAt).TotalSeconds) > maxSkew.TotalSeconds)
         {
@@ -230,7 +264,9 @@ public static class EdgeIdentitySigner
             isPlatformAdmin,
             mustChangePassword,
             permissionsCsv,
-            unixTimestampSeconds);
+            unixTimestampSeconds,
+            actorType,
+            onBehalfOfUserId);
 
         var expectedBytes = Encoding.UTF8.GetBytes(expected);
         var providedBytes = Encoding.UTF8.GetBytes(providedSignature.Trim().ToLowerInvariant());

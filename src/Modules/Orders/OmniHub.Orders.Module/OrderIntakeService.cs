@@ -702,8 +702,42 @@ internal sealed class OrderIntakeService(
             order.PaymentMethod,
             order.IsCashOnDelivery,
             order.CustomerNote,
-            order.ChannelAccountId);
+            order.ChannelAccountId,
+            ComputeAllowedActions(order.Status));
     }
+
+    private static IReadOnlyList<OperationalAffordance> ComputeAllowedActions(string status) => status switch
+    {
+        "UNMAPPED" =>
+        [
+            new("map_sku_listings", "Map unmapped external SKUs in Catalog, then retry allocation."),
+            new("retry_allocation", "Re-run SKU resolution and stock reservation once mappings exist."),
+            new("cancel_order", "Cancel this order."),
+        ],
+        "BACKORDERED" =>
+        [
+            new("receive_or_adjust_stock", "Replenish warehouse stock for missing SKUs, then retry allocation."),
+            new("retry_allocation", "Attempt stock reservation again."),
+            new("cancel_order", "Cancel this order."),
+        ],
+        "RESERVED" =>
+        [
+            new("commit_pick", "Pick and scan resolved SKU lines to pack this order."),
+            new("create_shipment", "Generate a carrier shipping label for this order."),
+            new("cancel_order", "Cancel this order and release reserved stock."),
+        ],
+        "PACKED" =>
+        [
+            new("create_shipment", "Generate a carrier shipping label for this packed order."),
+            new("attach_shipment", "Attach an externally created tracking number."),
+        ],
+        "NEW" =>
+        [
+            new("retry_allocation", "Resolve SKUs and reserve stock for this order."),
+            new("cancel_order", "Cancel this order."),
+        ],
+        _ => [],
+    };
 
     public async Task<IReadOnlyList<OrderSummaryDto>> ListOrdersAsync(
         TenantId tenantId,

@@ -25,16 +25,18 @@ public static class ShippingModule
     {
         var group = endpoints.MapGroup("/api/shipments")
             .WithTags("Shipping")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack))
+            .WithMetadata(OperationRiskMetadata.KeyedIdempotentExternalSideEffect);
 
         group.MapGet("/", async (Guid? orderId, ITenantContext tenant, IShippingService shipping, CancellationToken ct) =>
-            TypedResults.Ok(await shipping.ListShipmentsAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await shipping.ListShipmentsAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false)))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/{shipmentId:guid}", async (Guid shipmentId, ITenantContext tenant, IShippingService shipping, CancellationToken ct) =>
         {
             var shipment = await shipping.GetShipmentAsync(tenant.TenantId, shipmentId, ct).ConfigureAwait(false);
-            return shipment is null ? Results.NotFound() : Results.Ok(shipment);
-        });
+            return shipment is null ? Results.NotFound() : TypedResults.Ok(shipment);
+        }).WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPost("/", async (CreateShipmentRequest req, ITenantContext tenant, IShippingService shipping, CancellationToken ct) =>
         {
@@ -62,7 +64,7 @@ public static class ShippingModule
         {
             var shipment = await shipping.RequestCancellationAsync(tenant.TenantId, shipmentId, ct).ConfigureAwait(false);
             return shipment is null ? Results.NotFound() : Results.Ok(shipment);
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentExternalSideEffect);
 
         group.MapGet("/{shipmentId:guid}/label", async (Guid shipmentId, ITenantContext tenant, IShippingService shipping, CancellationToken ct) =>
         {
@@ -73,7 +75,7 @@ public static class ShippingModule
             }
 
             return Results.File(file.Payload, file.ContentType, file.FileName);
-        });
+        }).WithMetadata(OperationRiskMetadata.ReadOnly);
 
         return endpoints;
     }

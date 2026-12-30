@@ -11,7 +11,11 @@ public sealed record OutboxEventRecord(
     string EventType,
     string? CoalesceKey,
     string PayloadJson,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string ActorType = ActorTypes.System,
+    Guid? ActorId = null,
+    string? CorrelationId = null,
+    string? CausationId = null);
 
 public interface IOutboxRelayStore
 {

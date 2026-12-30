@@ -7,7 +7,10 @@ using OmniHub.Platform.Data;
 
 namespace OmniHub.ControlPlane.Module;
 
-internal sealed class IdentityService(ITenantDbRouter dbRouter, TimeProvider timeProvider) : IIdentityService
+internal sealed class IdentityService(
+    ITenantDbRouter dbRouter,
+    TimeProvider timeProvider,
+    IOperationContext operationContext) : IIdentityService
 {
     private const int SaltBytes = 16;
     private const int HashBytes = 32;
@@ -548,7 +551,8 @@ internal sealed class IdentityService(ITenantDbRouter dbRouter, TimeProvider tim
         var extraPerms = NormalizeExtraPermissions(command.ExtraPermissions);
         var now = timeProvider.GetUtcNow();
 
-        if (command.Disabled && command.ActorUserId == command.TargetUserId)
+        var effectiveActorId = operationContext.CaptureProvenance(explicitActorId: command.ActorUserId).ActorId;
+        if (command.Disabled && effectiveActorId == command.TargetUserId)
         {
             throw new ArgumentException("You cannot disable your own workspace membership.", nameof(command));
         }
@@ -855,7 +859,7 @@ internal sealed class IdentityService(ITenantDbRouter dbRouter, TimeProvider tim
     private static string HashSessionToken(string rawToken) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
 
-    private static Task<int> WriteAuditAsync(
+    private Task<int> WriteAuditAsync(
         System.Data.Common.DbConnection conn,
         Guid? tenantId,
         Guid? actorUserId,
@@ -863,25 +867,36 @@ internal sealed class IdentityService(ITenantDbRouter dbRouter, TimeProvider tim
         string eventType,
         string details,
         DateTimeOffset now,
-        System.Data.Common.DbTransaction? tx = null) =>
-        conn.ExecuteAsync(
+        System.Data.Common.DbTransaction? tx = null)
+    {
+        var provenance = operationContext.CaptureProvenance(
+            fallbackWhenSystem: ActorType.System,
+            explicitActorId: actorUserId);
+
+        return conn.ExecuteAsync(
             """
             INSERT INTO control_plane.security_audit_log
-                (audit_id, tenant_id, actor_user_id, target_user_id, event_type, details, created_at)
+                (audit_id, tenant_id, actor_user_id, target_user_id, event_type, details, created_at,
+                 actor_type, on_behalf_of_user_id, correlation_id)
             VALUES
-                (@AuditId, @TenantId, @ActorUserId, @TargetUserId, @EventType, @Details, @CreatedAt);
+                (@AuditId, @TenantId, @ActorUserId, @TargetUserId, @EventType, @Details, @CreatedAt,
+                 @ActorType, @OnBehalfOfUserId, @CorrelationId);
             """,
             new
             {
                 AuditId = Guid.CreateVersion7(),
                 TenantId = tenantId,
-                ActorUserId = actorUserId,
+                ActorUserId = provenance.ActorId,
                 TargetUserId = targetUserId,
                 EventType = eventType,
-                Details = details,
+                Details = DiagnosticSanitizer.SanitizeDiagnosticText(details, maxLength: 500),
                 CreatedAt = now,
+                ActorType = provenance.ActorType,
+                OnBehalfOfUserId = provenance.OnBehalfOfUserId,
+                CorrelationId = provenance.CorrelationId,
             },
             tx);
+    }
 
     private static TenantMemberSummary ToSummary(MemberRow row)
     {

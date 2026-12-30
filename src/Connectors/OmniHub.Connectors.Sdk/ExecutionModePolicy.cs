@@ -33,7 +33,8 @@ public sealed class ExecutionModeListingPublisher(
     {
         if (await modeResolver.GetExecutionModeAsync(tenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
         {
-            var summary = $"Would push stock={availableQty} to {inner.ChannelId} listing '{externalListingId}'";
+            var summary = DiagnosticSanitizer.SanitizeDiagnosticText(
+                $"Would push stock={availableQty} to {inner.ChannelId} listing '{externalListingId}'", 300);
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushStock", externalListingId, summary));
             var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushStock", summary);
             ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushStock", intercepted);
@@ -55,7 +56,8 @@ public sealed class ExecutionModeListingPublisher(
     {
         if (await modeResolver.GetExecutionModeAsync(tenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
         {
-            var summary = $"Would push price={price} {currency} to {inner.ChannelId} listing '{externalListingId}'";
+            var summary = DiagnosticSanitizer.SanitizeDiagnosticText(
+                $"Would push price={price} {currency} to {inner.ChannelId} listing '{externalListingId}'", 300);
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushPrice", externalListingId, summary));
             var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushPrice", summary);
             ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushPrice", intercepted);
@@ -77,7 +79,8 @@ public sealed class ExecutionModeListingPublisher(
     {
         if (await modeResolver.GetExecutionModeAsync(tenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
         {
-            var summary = $"Would push tracking={trackingNumber} ({carrierCode}) to {inner.ChannelId} order '{externalOrderId}'";
+            var summary = DiagnosticSanitizer.SanitizeDiagnosticText(
+                $"Would push tracking={trackingNumber} ({carrierCode}) to {inner.ChannelId} order '{externalOrderId}'", 300);
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.ChannelId, "PushTracking", externalOrderId, summary));
             var intercepted = new ListingSyncOutcome.ShadowIntercepted("PushTracking", summary);
             ConnectorTelemetry.RecordListingOutcome(inner.ChannelId, "PushTracking", intercepted);
@@ -111,7 +114,8 @@ public sealed class ExecutionModeCarrierGateway(
         if (await modeResolver.GetExecutionModeAsync(request.TenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
         {
             var simulatedTracking = $"SHADOW-{inner.CarrierCode.ToUpperInvariant()}-{request.OrderId:N}"[..Math.Min(32, 8 + inner.CarrierCode.Length + 32)];
-            var summary = $"Simulated label for order '{request.OrderId}' via {inner.CarrierCode} (no carrier call made)";
+            var summary = DiagnosticSanitizer.SanitizeDiagnosticText(
+                $"Simulated label for order '{request.OrderId}' via {inner.CarrierCode} (no carrier call made)", 300);
             onIntercept?.Invoke(new ShadowInterceptRecord(request.TenantId, inner.CarrierCode, "CreateLabel", request.OrderId.ToString("D"), summary));
             var simulated = new LabelCreationOutcome.ShadowSimulated(simulatedTracking, LabelFormat.Pdf, summary);
             ConnectorTelemetry.RecordLabelOutcome(inner.CarrierCode, "CreateLabel", simulated);
@@ -145,7 +149,8 @@ public sealed class ExecutionModeCarrierGateway(
     {
         if (await modeResolver.GetExecutionModeAsync(tenantId, ct).ConfigureAwait(false) != TenantExecutionMode.Live)
         {
-            var summary = $"Simulated cancellation of tracking '{trackingNumber}' via {inner.CarrierCode} (no carrier call made)";
+            var summary = DiagnosticSanitizer.SanitizeDiagnosticText(
+                $"Simulated cancellation of tracking '{trackingNumber}' via {inner.CarrierCode} (no carrier call made)", 300);
             onIntercept?.Invoke(new ShadowInterceptRecord(tenantId, inner.CarrierCode, "CancelLabel", trackingNumber, summary));
             var simulated = new LabelCancellationOutcome.ShadowSimulated(trackingNumber, summary);
             ConnectorTelemetry.RecordCancelOutcome(inner.CarrierCode, simulated);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OmniHub.Connectors.FanCourier;
 using OmniHub.Connectors.Sandbox;
 using OmniHub.Connectors.Sdk;
@@ -16,6 +17,7 @@ builder.AddOmniHubObservability(
     extraMeters: [ConnectorTelemetry.MeterName]);
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddTransient<WorkerCorrelationHandler>();
 builder.Services.AddHttpClient<CoreApiClient>((sp, client) =>
 {
     var config = sp.GetRequiredService<IConfiguration>();
@@ -27,7 +29,7 @@ builder.Services.AddHttpClient<CoreApiClient>((sp, client) =>
     {
         client.DefaultRequestHeaders.TryAddWithoutValidation("X-OmniHub-Worker-Key", workerKey);
     }
-});
+}).AddHttpMessageHandler<WorkerCorrelationHandler>();
 
 builder.Services.AddSingleton<IChannelAccountConfigResolver>(sp => sp.GetRequiredService<CoreApiClient>());
 builder.Services.AddSingleton<ITenantExecutionModeResolver>(sp => sp.GetRequiredService<CoreApiClient>());
@@ -182,5 +184,19 @@ app.MapPost("/webhooks/{channelId}/{tenantId:guid}/{accountId}", async (
 });
 
 app.Run();
+
+internal sealed class WorkerCorrelationHandler : DelegatingHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (!request.Headers.Contains(EdgeIdentitySigner.CorrelationIdHeader))
+        {
+            var correlationId = OperationContextExtensions.ResolveActiveTraceId() ?? Guid.CreateVersion7().ToString("N");
+            request.Headers.TryAddWithoutValidation(EdgeIdentitySigner.CorrelationIdHeader, correlationId);
+        }
+
+        return base.SendAsync(request, cancellationToken);
+    }
+}
 
 public partial class Program;

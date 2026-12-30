@@ -8,7 +8,8 @@ namespace OmniHub.Automation.Module;
 
 internal sealed partial class AutomationEngine(
     ITenantDbRouter dbRouter,
-    TimeProvider timeProvider) : IAutomationEngine
+    TimeProvider timeProvider,
+    IOperationContext operationContext) : IAutomationEngine
 {
     public const int MaxHopCount = 5;
 
@@ -171,6 +172,12 @@ internal sealed partial class AutomationEngine(
         var now = timeProvider.GetUtcNow();
         await using var conn = await dbRouter.OpenConnectionAsync(trigger.TenantId, ct).ConfigureAwait(false);
 
+        var provenance = operationContext.CaptureProvenance(fallbackWhenSystem: ActorType.Automation);
+        var actorType = provenance.ActorType;
+        var actorId = provenance.ActorId;
+        var correlationId = provenance.CorrelationId;
+        var causationId = provenance.CausationId;
+
         // ADR-004: Hard hop_count cap prevents infinite automation feedback loops.
         if (trigger.HopCount >= MaxHopCount)
         {
@@ -178,11 +185,13 @@ internal sealed partial class AutomationEngine(
                 new CommandDefinition(
                     """
                     INSERT INTO automation_execution_log (
-                        execution_id, tenant_id, rule_id, order_id, trigger_event, hop_count, outcome, detail, executed_at
+                        execution_id, tenant_id, rule_id, order_id, trigger_event, hop_count, outcome, detail, executed_at,
+                        actor_type, actor_id, correlation_id, causation_id
                     )
                     VALUES (
                         @ExecutionId, @TenantId, NULL, @OrderId, @TriggerEvent, @HopCount,
-                        'BLOCKED_HOP_CAP', @Detail, @Now
+                        'BLOCKED_HOP_CAP', @Detail, @Now,
+                        @ActorType, @ActorId, @CorrelationId, @CausationId
                     );
                     """,
                     new
@@ -194,6 +203,10 @@ internal sealed partial class AutomationEngine(
                         trigger.HopCount,
                         Detail = $"Halted automation cascade at hop {trigger.HopCount} (max {MaxHopCount}).",
                         Now = now,
+                        ActorType = actorType,
+                        ActorId = actorId,
+                        CorrelationId = correlationId,
+                        CausationId = causationId,
                     },
                     cancellationToken: ct)).ConfigureAwait(false);
 
@@ -232,11 +245,13 @@ internal sealed partial class AutomationEngine(
                 new CommandDefinition(
                     """
                     INSERT INTO automation_execution_log (
-                        execution_id, tenant_id, rule_id, order_id, trigger_event, hop_count, outcome, detail, executed_at
+                        execution_id, tenant_id, rule_id, order_id, trigger_event, hop_count, outcome, detail, executed_at,
+                        actor_type, actor_id, correlation_id, causation_id
                     )
                     VALUES (
                         @ExecutionId, @TenantId, @RuleId, @OrderId, @TriggerEvent, @HopCount,
-                        'EXECUTED', @Detail, @Now
+                        'EXECUTED', @Detail, @Now,
+                        @ActorType, @ActorId, @CorrelationId, @CausationId
                     );
                     """,
                     new
@@ -249,6 +264,10 @@ internal sealed partial class AutomationEngine(
                         trigger.HopCount,
                         Detail = $"{rule.Name}: {rule.ActionType} -> {rule.ActionTarget}",
                         Now = now,
+                        ActorType = actorType,
+                        ActorId = actorId,
+                        CorrelationId = correlationId,
+                        CausationId = causationId,
                     },
                     cancellationToken: ct)).ConfigureAwait(false);
         }
@@ -267,10 +286,13 @@ internal sealed partial class AutomationEngine(
                 """
                 SELECT execution_id AS ExecutionId, rule_id AS RuleId, order_id AS OrderId,
                        trigger_event AS TriggerEvent, hop_count AS HopCount, outcome AS Outcome,
-                       detail AS Detail, executed_at AS ExecutedAt
+                       detail AS Detail, executed_at AS ExecutedAt,
+                       actor_type AS ActorType, actor_id AS ActorId,
+                       correlation_id AS CorrelationId, causation_id AS CausationId
                 FROM automation_execution_log
                 WHERE tenant_id = @TenantId AND order_id = @OrderId
-                ORDER BY executed_at DESC;
+                ORDER BY executed_at DESC
+                LIMIT 200;
                 """,
                 new { TenantId = tenantId.Value, OrderId = orderId },
                 cancellationToken: ct)).ConfigureAwait(false);
@@ -283,7 +305,11 @@ internal sealed partial class AutomationEngine(
             r.HopCount,
             r.Outcome,
             r.Detail,
-            new DateTimeOffset(DateTime.SpecifyKind(r.ExecutedAt, DateTimeKind.Utc)))).ToArray();
+            new DateTimeOffset(DateTime.SpecifyKind(r.ExecutedAt, DateTimeKind.Utc)),
+            r.ActorType,
+            r.ActorId,
+            r.CorrelationId,
+            r.CausationId)).ToArray();
     }
 
     private sealed record ExecutionLogRow(
@@ -294,5 +320,9 @@ internal sealed partial class AutomationEngine(
         int HopCount,
         string Outcome,
         string Detail,
-        DateTime ExecutedAt);
+        DateTime ExecutedAt,
+        string ActorType,
+        Guid? ActorId,
+        string? CorrelationId,
+        string? CausationId);
 }

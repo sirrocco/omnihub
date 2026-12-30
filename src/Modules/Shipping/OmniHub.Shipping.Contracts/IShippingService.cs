@@ -7,7 +7,7 @@ public sealed record ShipmentParcelInput(
     decimal? LengthCm = null,
     decimal? WidthCm = null,
     decimal? HeightCm = null,
-    string? Contents = null);
+    [property: UntrustedExternalText("shipment_contents")] string? Contents = null);
 
 public sealed record ShipmentSenderOverrideInput(
     string? Name = null,
@@ -32,7 +32,7 @@ public sealed record CreateShipmentCommand(
     decimal? CashOnDeliveryAmount = null,
     string? Currency = null,
     string? PickupPointId = null,
-    string? Notes = null,
+    [property: UntrustedExternalText("shipment_notes")] string? Notes = null,
     IReadOnlyList<ShipmentParcelInput>? Parcels = null,
     ShipmentSenderOverrideInput? SenderOverride = null);
 
@@ -43,7 +43,7 @@ public sealed record ShipmentParcelDto(
     decimal? LengthCm,
     decimal? WidthCm,
     decimal? HeightCm,
-    string? Contents);
+    [property: UntrustedExternalText("shipment_contents")] string? Contents);
 
 public sealed record ShipmentDto(
     Guid ShipmentId,
@@ -70,7 +70,8 @@ public sealed record ShipmentDto(
     int AttemptCount,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyList<ShipmentParcelDto> Parcels);
+    IReadOnlyList<ShipmentParcelDto> Parcels,
+    IReadOnlyList<OperationalAffordance>? AllowedActions = null);
 
 public sealed record ClaimedShipmentDto(
     Guid ShipmentId,
@@ -89,22 +90,22 @@ public sealed record ClaimedShipmentDto(
     decimal? LengthCm,
     decimal? WidthCm,
     decimal? HeightCm,
-    string? Contents,
+    [property: UntrustedExternalText("shipment_contents")] string? Contents,
     decimal CashOnDeliveryAmount,
     string Currency,
     string? PickupPointId,
-    string RecipientName,
-    string RecipientStreet,
-    string RecipientCity,
-    string? RecipientCounty,
-    string RecipientPostalCode,
+    [property: UntrustedExternalText("buyer_shipping_address")] string RecipientName,
+    [property: UntrustedExternalText("buyer_shipping_address")] string RecipientStreet,
+    [property: UntrustedExternalText("buyer_shipping_address")] string RecipientCity,
+    [property: UntrustedExternalText("buyer_shipping_address")] string? RecipientCounty,
+    [property: UntrustedExternalText("buyer_shipping_address")] string RecipientPostalCode,
     string RecipientCountry,
-    string? RecipientPhone,
-    string? RecipientEmail,
+    [property: UntrustedExternalText("buyer_shipping_address")] string? RecipientPhone,
+    [property: UntrustedExternalText("buyer_shipping_address")] string? RecipientEmail,
     string? ChannelId,
     string? ExternalOrderId,
     string? OrderChannelAccountId,
-    string? Notes,
+    [property: UntrustedExternalText("shipment_notes")] string? Notes,
     string? SenderOverrideJson);
 
 public sealed record CompleteShipmentCommand(

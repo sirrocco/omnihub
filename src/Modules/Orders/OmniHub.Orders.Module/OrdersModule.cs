@@ -22,17 +22,21 @@ public static class OrdersModule
     public static IEndpointRouteBuilder MapOrdersEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/orders")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersWrite));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersWrite))
+            .WithMetadata(OperationRiskMetadata.ReversibleWrite);
 
         group.MapGet("/", async (string? status, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
             TypedResults.Ok(await orders.ListOrdersAsync(tenant.TenantId, status, ct).ConfigureAwait(false)))
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/{orderId:guid}", async (Guid orderId, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
         {
             var detail = await orders.GetOrderAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false);
             return detail is null ? Results.NotFound() : TypedResults.Ok(detail);
-        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead));
+        })
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersRead))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPost("/ingest", async (IngestOrderRequest req, ITenantContext tenant, IOrderIntake orders, CancellationToken ct) =>
         {
@@ -40,7 +44,7 @@ public static class OrdersModule
                 new IngestOrderCommand(tenant.TenantId, req.ChannelId, req.ExternalOrderId, req.WarehouseId, req.Lines), ct)
                 .ConfigureAwait(false);
             return TypedResults.Ok(result);
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentReversibleWrite);
 
         group.MapPost("/{orderId:guid}/retry-allocation", async (
             Guid orderId,
@@ -50,7 +54,7 @@ public static class OrdersModule
         {
             var result = await orders.RetryAllocationAsync(tenant.TenantId, orderId, ct).ConfigureAwait(false);
             return result is null ? Results.NotFound() : TypedResults.Ok(result);
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentReversibleWrite);
 
         group.MapPost("/{orderId:guid}/pick", async (
             Guid orderId,
@@ -63,7 +67,9 @@ public static class OrdersModule
                 new CommitOrderPickCommand(tenant.TenantId, orderId, req.BinId, req.SkuId, req.Quantity, req.IdempotencyKey, req.UseFefo), ct)
                 .ConfigureAwait(false);
             return TypedResults.Ok(result);
-        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
+        })
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack))
+            .WithMetadata(OperationRiskMetadata.KeyedIdempotentReversibleWrite);
 
         group.MapPost("/{orderId:guid}/cancel", async (
             Guid orderId,
@@ -74,7 +80,7 @@ public static class OrdersModule
         {
             await orders.CancelAsync(tenant.TenantId, orderId, req.IdempotencyKey, ct).ConfigureAwait(false);
             return TypedResults.NoContent();
-        });
+        }).WithMetadata(OperationRiskMetadata.KeyedIdempotentReversibleWrite);
 
         group.MapPost("/{orderId:guid}/shipment", async (
             Guid orderId,
@@ -85,7 +91,9 @@ public static class OrdersModule
         {
             await orders.AttachShipmentAsync(tenant.TenantId, orderId, req.CarrierCode, req.TrackingNumber, ct).ConfigureAwait(false);
             return TypedResults.NoContent();
-        }).WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
+        })
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack))
+            .WithMetadata(OperationRiskMetadata.ReversibleWrite);
 
         group.MapPost("/batch-pick-list", async (
             BatchPickListRequest req,
@@ -93,7 +101,8 @@ public static class OrdersModule
             IOrderIntake orders,
             CancellationToken ct) =>
             TypedResults.Ok(await orders.GenerateBatchPickListAsync(tenant.TenantId, req.OrderIds, ct).ConfigureAwait(false)))
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.OrdersPack))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPost("/bulk-status", async (
             BulkStatusRequest req,

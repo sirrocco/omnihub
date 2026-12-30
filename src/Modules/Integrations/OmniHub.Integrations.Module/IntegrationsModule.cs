@@ -27,13 +27,16 @@ public static class IntegrationsModule
     {
         var group = endpoints.MapGroup("/api/integrations")
             .WithTags("Integrations")
-            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.IntegrationsManage));
+            .WithMetadata(new RequiredPermissionMetadata(TenantPermissions.IntegrationsManage))
+            .WithMetadata(OperationRiskMetadata.FinancialOrSecurityImpact);
 
         group.MapGet("/channels", (IChannelAccountStore store) =>
-            TypedResults.Ok(store.ListChannelDescriptors()));
+            TypedResults.Ok(store.ListChannelDescriptors()))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapGet("/accounts", async (ITenantContext tenant, IChannelAccountStore store, CancellationToken ct) =>
-            TypedResults.Ok(await store.ListAccountsAsync(tenant.TenantId, ct).ConfigureAwait(false)));
+            TypedResults.Ok(await store.ListAccountsAsync(tenant.TenantId, ct).ConfigureAwait(false)))
+            .WithMetadata(OperationRiskMetadata.ReadOnly);
 
         group.MapPost("/accounts/{channelId}", async (
             string channelId,
@@ -106,7 +109,7 @@ public static class IntegrationsModule
                 ct).ConfigureAwait(false);
 
             return Results.Ok(saved);
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentFinancialOrSecurityImpact);
 
         group.MapDelete("/accounts/{channelId}/{accountId}", async (
             string channelId,
@@ -117,7 +120,7 @@ public static class IntegrationsModule
         {
             var deleted = await store.DeleteAccountAsync(tenant.TenantId, channelId, accountId, ct).ConfigureAwait(false);
             return deleted ? Results.NoContent() : Results.NotFound();
-        });
+        }).WithMetadata(OperationRiskMetadata.NaturallyIdempotentFinancialOrSecurityImpact);
 
         group.MapPost("/{channelId}/sync-listings", async (
             string channelId,
@@ -150,7 +153,7 @@ public static class IntegrationsModule
                 ct).ConfigureAwait(false);
 
             return Results.Accepted($"/api/integrations/sync-jobs/{job.JobId}", job);
-        });
+        }).WithMetadata(OperationRiskMetadata.ExternalSideEffect);
 
         group.MapPost("/{channelId}/sync-orders", async (
             string channelId,
@@ -179,7 +182,7 @@ public static class IntegrationsModule
                 ct).ConfigureAwait(false);
 
             return Results.Accepted($"/api/integrations/sync-jobs/{job.JobId}", job);
-        });
+        }).WithMetadata(OperationRiskMetadata.ExternalSideEffect);
 
         group.MapGet("/sync-jobs/{jobId:guid}", async (
             Guid jobId,
@@ -189,7 +192,7 @@ public static class IntegrationsModule
         {
             var job = await jobStore.GetJobAsync(tenant.TenantId, jobId, ct).ConfigureAwait(false);
             return job is null ? Results.NotFound() : Results.Ok(job);
-        });
+        }).WithMetadata(OperationRiskMetadata.ReadOnly);
 
         return endpoints;
     }

@@ -10,6 +10,7 @@ Read the relevant ADR before making structural changes:
 - @docs/adr/ADR-004-derived-data-sync.md
 - @docs/adr/ADR-005-cell-readiness.md
 - @docs/adr/ADR-006-frontend-tenant-routing.md
+- @docs/adr/ADR-007-ai-operability-readiness.md
 
 ## Tech Stack (Strict)
 - **Runtime & Language:** Always target the **latest .NET framework/TFM** (currently .NET 10 LTS / .NET 11+ — check installed SDK) and **latest C#** (`<LangVersion>latest</LangVersion>`, `<Nullable>enable</Nullable>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`), XML `.slnx`, and Central Package Management (`Directory.Packages.props`). Actively use modern C# and .NET BCL features (records, primary constructors, collection expressions, `field`-backed properties, pattern matching, `Guid.CreateVersion7()`, `TimeProvider`, `System.Threading.Lock`, `System.Text.Json` source generation, `TypedResults`, etc.) instead of legacy idioms.
@@ -41,6 +42,12 @@ Security is a first-class design requirement on **every** change—never a post-
 4. **Never instantiate `NpgsqlConnection` or inject `NpgsqlDataSource` in modules**—always acquire connections/transactions through `ITenantDbRouter`.
 5. **Namespace external edges by `tenant_id`:** S3 prefixes (`tenants/{tenant_id}/`), cache/coalesce keys, webhook URLs (`/webhooks/{channel}/{tenant_id}`), and print daemon handshakes.
 6. **Keep `control_plane.*` separate from data-plane schemas** with zero cross-schema foreign keys.
+
+## AI-Operability Readiness Rules (ADR-007 — Zero-Cost Future Agent & AIOps Safety)
+1. **Ambient Dual-Identity Provenance (`IOperationContext`):** Persist `actor_type`, `actor_id`, `on_behalf_of_user_id`, `correlation_id`, and `causation_id`/`reason_ref` on append-only audit/ledger/outbox tables via DI—never thread actor parameters through commands, and cryptographically bind actor claims in `EdgeIdentitySigner`.
+2. **Fail-Closed Risk Classification (`OperationRiskMetadata`):** Every `/api/*` endpoint must declare both `RequiredPermissionMetadata` and `OperationRiskMetadata` (`ReadOnly`, `ReversibleWrite`, `ExternalSideEffect`, or `FinancialOrSecurityImpact`, plus idempotency flag).
+3. **Machine-Actionable Errors & State Affordances:** Include stable `OmniHubErrorCodes` + `retryable` + `correlationId` in `ProblemDetails`, and expose deterministic `AllowedActions` (`OperationalAffordance`) on operational state DTOs.
+4. **Explicit Taint Classification & Centralized Sanitization:** Annotate untrusted buyer/vendor free-text fields on canonical contracts with `[UntrustedExternalText]` and sanitize all diagnostic text/exports through `DiagnosticSanitizer`.
 
 ## Mandatory Default Design Skills
 All non-trivial code, API, schema, and integration changes **must** apply these three skills by default (read their `SKILL.md` before designing or refactoring):
