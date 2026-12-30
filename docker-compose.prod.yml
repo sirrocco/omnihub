@@ -1,0 +1,310 @@
+# OmniHub Production Stack (Hetzner Cloud + Cloudflare + R2 + Tailscale)
+# Usage:
+#   cp .env.prod.example .env.prod && chmod 600 .env.prod   # fill strong secrets
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#
+# Local verification (self-signed TLS, no Cloudflare Origin Cert required):
+#   CADDYFILE=./docker/caddy/Caddyfile.local PUBLIC_HTTPS_PORT=8443 PUBLIC_HTTP_PORT=8080 \
+#     podman compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: omnihub-caddy
+    restart: unless-stopped
+    depends_on:
+      edge-proxy:
+        condition: service_healthy
+      omnihub-web:
+        condition: service_healthy
+    ports:
+      - "${PUBLIC_HTTP_PORT:-80}:80"
+      - "${PUBLIC_HTTPS_PORT:-443}:443"
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-omnihub.com}
+    volumes:
+      - ${CADDYFILE:-./docker/caddy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ${CADDY_CERTS_DIR:-./.certs/cloudflare}:/etc/caddy/certs:ro
+      - omnihub_caddy_data:/data
+      - omnihub_caddy_config:/config
+    networks:
+      - omnihub_edge
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  omnihub-web:
+    build:
+      context: .
+      dockerfile: src/Web/omnihub-web/Dockerfile
+    image: omnihub-web:prod
+    container_name: omnihub-web
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    networks:
+      - omnihub_edge
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  edge-proxy:
+    build:
+      context: .
+      dockerfile: src/Host/OmniHub.EdgeProxy/Dockerfile
+    image: omnihub-edge-proxy:prod
+    container_name: omnihub-edge-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      api:
+        condition: service_healthy
+      connector-worker:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ControlPlane__ApiBaseUrl: http://api:8080/
+      ReverseProxy__Clusters__shared-1-api__Destinations__primary__Address: http://api:8080/
+      ReverseProxy__Clusters__connector-worker__Destinations__primary__Address: http://connector-worker:8080/
+      Security__EdgeSigningKey: ${EDGE_SIGNING_KEY:?EDGE_SIGNING_KEY is required (min 32 chars)}
+      Security__ControlPlaneAdminKey: ${CONTROL_PLANE_ADMIN_KEY:?CONTROL_PLANE_ADMIN_KEY is required (min 32 chars)}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://aspire-dashboard:18889
+      OTEL_EXPORTER_OTLP_HEADERS: x-otlp-api-key=${OTLP_API_KEY:?OTLP_API_KEY is required}
+    networks:
+      - omnihub_edge
+      - omnihub_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  db-migrate:
+    build:
+      context: .
+      dockerfile: src/Host/OmniHub.Api/Dockerfile
+    image: omnihub-api:prod
+    container_name: omnihub-db-migrate
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: ["--migrate-only"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Database__ControlPlaneConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-omnihub};Username=${POSTGRES_USER:-omnihub};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Database__Cells__shared-1: Host=postgres;Port=5432;Database=${POSTGRES_DB:-omnihub};Username=${POSTGRES_USER:-omnihub};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    networks:
+      - omnihub_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  api:
+    build:
+      context: .
+      dockerfile: src/Host/OmniHub.Api/Dockerfile
+    image: omnihub-api:prod
+    container_name: omnihub-api
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ApiDocs__Enabled: "false"
+      Database__AutoMigrate: "false"
+      Database__ControlPlaneConnectionString: Host=postgres;Port=5432;Database=${POSTGRES_DB:-omnihub};Username=${POSTGRES_USER:-omnihub};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Database__Cells__shared-1: Host=postgres;Port=5432;Database=${POSTGRES_DB:-omnihub};Username=${POSTGRES_USER:-omnihub};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      Security__AllowUnsignedTenantHeader: "false"
+      Security__EdgeSigningKey: ${EDGE_SIGNING_KEY:?EDGE_SIGNING_KEY is required (min 32 chars)}
+      Security__ControlPlaneAdminKey: ${CONTROL_PLANE_ADMIN_KEY:?CONTROL_PLANE_ADMIN_KEY is required (min 32 chars)}
+      Security__WorkerApiKey: ${WORKER_API_KEY:?WORKER_API_KEY is required (min 32 chars)}
+      Storage__LocalRootPath: /var/lib/omnihub/storage
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://aspire-dashboard:18889
+      OTEL_EXPORTER_OTLP_HEADERS: x-otlp-api-key=${OTLP_API_KEY:?OTLP_API_KEY is required}
+    volumes:
+      - omnihub_storage:/var/lib/omnihub/storage
+    networks:
+      - omnihub_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  connector-worker:
+    build:
+      context: .
+      dockerfile: src/Host/OmniHub.ConnectorWorker/Dockerfile
+    image: omnihub-connector-worker:prod
+    container_name: omnihub-connector-worker
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      api:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      CoreApi__BaseUrl: http://api:8080/
+      CoreApi__WorkerApiKey: ${WORKER_API_KEY:?WORKER_API_KEY is required (min 32 chars)}
+      Connectors__Shopify__AllowLocalEndpoints: "false"
+      Connectors__FanCourier__AllowLocalEndpoints: "false"
+      Connectors__Vendure__AllowLocalEndpoints: "false"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://aspire-dashboard:18889
+      OTEL_EXPORTER_OTLP_HEADERS: x-otlp-api-key=${OTLP_API_KEY:?OTLP_API_KEY is required}
+    networks:
+      - omnihub_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  postgres:
+    build:
+      context: .
+      dockerfile: docker/postgres-pitr/Dockerfile
+    image: omnihub-postgres-pitr:16
+    container_name: omnihub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-omnihub}
+      POSTGRES_USER: ${POSTGRES_USER:-omnihub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PITR_ENABLED: ${PITR_ENABLED:-true}
+      PGBACKREST_STANZA: ${PGBACKREST_STANZA:-omnihub}
+      PGBACKREST_REPO1_PATH: ${PGBACKREST_REPO1_PATH:-/pgbackrest}
+      PGBACKREST_REPO1_S3_BUCKET: ${PGBACKREST_REPO1_S3_BUCKET:-}
+      PGBACKREST_REPO1_S3_ENDPOINT: ${PGBACKREST_REPO1_S3_ENDPOINT:-}
+      PGBACKREST_REPO1_S3_REGION: ${PGBACKREST_REPO1_S3_REGION:-auto}
+      PGBACKREST_REPO1_S3_URI_STYLE: ${PGBACKREST_REPO1_S3_URI_STYLE:-path}
+      PGBACKREST_REPO1_S3_KEY: ${PGBACKREST_REPO1_S3_KEY:-}
+      PGBACKREST_REPO1_S3_KEY_SECRET: ${PGBACKREST_REPO1_S3_KEY_SECRET:-}
+      PGBACKREST_REPO1_STORAGE_VERIFY_TLS: ${PGBACKREST_REPO1_STORAGE_VERIFY_TLS:-y}
+      PGBACKREST_REPO1_STORAGE_PORT: ${PGBACKREST_REPO1_STORAGE_PORT:-}
+      PGBACKREST_REPO1_CIPHER_TYPE: ${PGBACKREST_REPO1_CIPHER_TYPE:-aes-256-cbc}
+      PGBACKREST_REPO1_CIPHER_PASS: ${PGBACKREST_REPO1_CIPHER_PASS:-}
+      PGBACKREST_REPO1_RETENTION_FULL: ${PGBACKREST_REPO1_RETENTION_FULL:-14}
+      PGBACKREST_REPO1_RETENTION_DIFF: ${PGBACKREST_REPO1_RETENTION_DIFF:-7}
+      PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX: ${PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX:-4GiB}
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=10"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "shared_buffers=1GB"
+      - "-c"
+      - "effective_cache_size=3GB"
+      - "-c"
+      - "work_mem=16MB"
+    volumes:
+      - omnihub_pgdata:/var/lib/postgresql/data
+      - omnihub_pgbackrest_spool:/var/spool/pgbackrest
+    networks:
+      - omnihub_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnihub} -d ${POSTGRES_DB:-omnihub}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: omnihub-valkey
+    restart: unless-stopped
+    command:
+      - "valkey-server"
+      - "--appendonly"
+      - "yes"
+      - "--requirepass"
+      - "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}"
+    volumes:
+      - omnihub_valkey:/data
+    networks:
+      - omnihub_internal
+    healthcheck:
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"${VALKEY_PASSWORD}\" valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+    container_name: omnihub-aspire-dashboard
+    restart: unless-stopped
+    ports:
+      # Bind strictly to loopback or Tailscale interface (never 0.0.0.0).
+      - "${ASPIRE_BIND_IP:-127.0.0.1}:18888:18888"
+    environment:
+      DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "false"
+      Dashboard__Frontend__AuthMode: BrowserToken
+      Dashboard__Frontend__BrowserToken: ${ASPIRE_BROWSER_TOKEN:?ASPIRE_BROWSER_TOKEN is required}
+      Dashboard__Otlp__AuthMode: ApiKey
+      Dashboard__Otlp__PrimaryApiKey: ${OTLP_API_KEY:?OTLP_API_KEY is required}
+    networks:
+      - omnihub_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+networks:
+  omnihub_edge:
+    driver: bridge
+  omnihub_internal:
+    driver: bridge
+
+volumes:
+  omnihub_pgdata:
+  omnihub_pgbackrest_spool:
+  omnihub_valkey:
+  omnihub_storage:
+  omnihub_caddy_data:
+  omnihub_caddy_config:

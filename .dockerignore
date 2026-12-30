@@ -1,0 +1,38 @@
+# VCS & IDE
+.git/
+.github/
+.idea/
+.vscode/
+.DS_Store
+
+# Build artifacts & local caches
+**/bin/
+**/obj/
+.nuget/
+TestResults/
+coverage*.xml
+**/node_modules/
+**/dist/
+**/.angular/
+playwright-report/
+test-results/
+blob-report/
+
+# Secrets, certs, local storage
+.env
+.env.*
+!.env.prod.example
+.certs/
+.storage/
+appsettings.Local.json
+appsettings.Development.local.json
+*.sqlite
+*.sqlite-journal
+
+# Non-runtime directories
+docs/
+demo/
+tests/
+scripts/
+deploy/
+docker/pgadmin/

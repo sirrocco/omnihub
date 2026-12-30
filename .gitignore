@@ -30,6 +30,7 @@ Thumbs.db
 ## Secrets & local env
 .env
 .env.*
+!.env.prod.example
 .certs/
 .storage/
 appsettings.Local.json

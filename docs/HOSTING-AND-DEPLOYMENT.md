@@ -64,11 +64,33 @@ flowchart LR
 ---
 
 ## 4. Backup & Disaster Recovery (PITR)
-- Run PostgreSQL 16 with `wal_level=logical` (supports both PITR and future ADR-005 cell graduation).
-- Configure **`wal-g`** or **`pgBackRest`**:
-  - Continuous WAL archiving (`archive_command`) to an encrypted Cloudflare R2 bucket.
-  - Automated daily base backups (`02:00 UTC`) with 14–30 day retention.
-- **Monthly Restore Drill:** Restore the latest backup into a scratch container and verify `SUM(on_hand_delta) == on_hand_qty` across `inventory_ledger` and `inventory_balances`.
+- Run PostgreSQL 16 with `wal_level=logical` (supports both PITR and future ADR-005 cell graduation) via `docker/postgres-pitr/Dockerfile` (`pgBackRest`).
+- Configure **`pgBackRest`** in `.env.prod` (see `.env.prod.example`):
+  - Continuous WAL archiving (`archive_command="pgbackrest --stanza=omnihub archive-push %p"`, `archive_timeout=300`) to an AES-256 encrypted Cloudflare R2 bucket.
+  - Initialize stanza and take the first full base backup: `./scripts/ops/pg-backup.sh init`.
+  - Install automated daily backups (`02:00 UTC`, full on Sundays, diff Mon–Sat) on the Hetzner VM:
+    ```bash
+    sudo cp deploy/systemd/omnihub-pg-backup.{service,timer} /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now omnihub-pg-backup.timer
+    ```
+- **Automated PITR Restore Drill:**
+  - Local end-to-end drill (ephemeral MinIO + migrations + pre-disaster `T1` time-travel restore + ADR-002 parity check):
+    ```bash
+    ./scripts/ops/pitr-restore-drill.sh --local
+    ```
+  - Monthly production R2 restore drill (restores latest encrypted R2 backup into a scratch container and verifies `SUM(on_hand_delta) == on_hand_qty`):
+    ```bash
+    ./scripts/ops/pitr-restore-drill.sh --from-env .env.prod
+    ```
+
+### Production Compose Deployment Commands
+```bash
+cp .env.prod.example .env.prod && chmod 600 .env.prod
+# Populate strong secrets (openssl rand -hex 32) and place Cloudflare Origin Cert in .certs/cloudflare/{origin.crt,origin.key}
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+./scripts/ops/pg-backup.sh init
+```
 
 ---
 

@@ -38,8 +38,8 @@ This is the **single living execution checklist** for taking OmniHub from workin
 
 ### Must-Have Blockers
 - [x] **Real User Auth & Tenant Membership (CRITICAL):** Replaced dev-only email lookup with global `control_plane.users` + `tenant_memberships` + server-backed `sessions` (SHA-256 token hashes, partial hot index, throttled `last_seen_at`) + `security_audit_log`, PBKDF2-SHA512 with timing-safe dummy verify & 5-attempt lockout, full-claim HMAC between `EdgeProxy` and `Api`, permission-based RBAC (`Admin`/`Operator`/`Packer` + `extra_permissions`), Platform Admin flag, server-enforced `must_change_password`, and Angular `/login`, `/change-password`, and `/team` views.
-- [ ] **Production Packaging & Deployment:** Add non-root `Dockerfile`s + `docker-compose.prod.yml` for `OmniHub.EdgeProxy`, `OmniHub.Api`, `OmniHub.ConnectorWorker`, and `omnihub-web`, deployed to Hetzner + Cloudflare + Tailscale per [HOSTING-AND-DEPLOYMENT.md](./HOSTING-AND-DEPLOYMENT.md).
-- [ ] **Production Backup & PITR Verification:** Enable PostgreSQL `wal_level=logical` + `wal-g`/`pgBackRest` continuous archiving to Cloudflare R2 and execute one verified restore drill checking `SUM(on_hand_delta) == on_hand_qty`.
+- [ ] **Production Packaging & Deployment:** Add non-root `Dockerfile`s + `docker-compose.prod.yml` for `OmniHub.EdgeProxy`, `OmniHub.Api`, `OmniHub.ConnectorWorker`, and `omnihub-web`, deployed to Hetzner + Cloudflare + Tailscale per [HOSTING-AND-DEPLOYMENT.md](./HOSTING-AND-DEPLOYMENT.md). *(Non-root Dockerfiles, Caddy ingress, `--migrate-only`, `docker-compose.prod.yml`, and local stack smoke verified; pending live Hetzner + Cloudflare + Tailscale cutover.)*
+- [ ] **Production Backup & PITR Verification:** Enable PostgreSQL `wal_level=logical` + `wal-g`/`pgBackRest` continuous archiving to Cloudflare R2 and execute one verified restore drill checking `SUM(on_hand_delta) == on_hand_qty`. *(`docker/postgres-pitr`, `pg-backup.sh`, systemd timers, and automated local PITR time-travel + ADR-002 parity drill verified; pending live R2 bucket drill via `--from-env .env.prod`.)*
 
 ---
 

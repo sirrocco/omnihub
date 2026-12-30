@@ -1,0 +1,38 @@
+{
+	admin off
+	local_certs
+	on_demand_tls {
+		ask http://omnihub-web:8080/health
+	}
+}
+
+:443 {
+	tls internal {
+		on_demand
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+	}
+
+	@edge_paths {
+		path /api/* /hubs/* /bff/* /webhooks/*
+	}
+
+	handle @edge_paths {
+		reverse_proxy edge-proxy:8080 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	handle /health {
+		respond `{"status":"ok","service":"caddy-ingress-local"}` 200
+	}
+
+	handle {
+		reverse_proxy omnihub-web:8080
+	}
+}

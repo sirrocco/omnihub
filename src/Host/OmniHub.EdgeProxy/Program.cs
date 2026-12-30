@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using OmniHub.Platform.Abstractions;
 using OmniHub.Platform.Observability;
 using Yarp.ReverseProxy.Transforms;
@@ -9,6 +10,18 @@ using Yarp.ReverseProxy.Transforms;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddOmniHubObservability("OmniHub.EdgeProxy");
+
+// Trust forwarded headers strictly from private Docker/LAN/loopback ingress proxies (Caddy).
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // Only Caddy sits directly in front of EdgeProxy; Caddy validates Cloudflare trusted_proxies.
+    options.ForwardLimit = 1;
+    options.KnownIPNetworks.Add(new System.Net.IPNetwork(IPAddress.Parse("10.0.0.0"), 8));
+    options.KnownIPNetworks.Add(new System.Net.IPNetwork(IPAddress.Parse("172.16.0.0"), 12));
+    options.KnownIPNetworks.Add(new System.Net.IPNetwork(IPAddress.Parse("192.168.0.0"), 16));
+    options.KnownIPNetworks.Add(new System.Net.IPNetwork(IPAddress.Parse("fc00::"), 7));
+});
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -96,17 +109,16 @@ builder.Services
 
 var app = builder.Build();
 
-// Secure by Design (Fail-Fast Startup): never run Production EdgeProxy without signing & control-plane keys.
+// Secure by Design (Fail-Fast Startup): never run Production EdgeProxy without strong signing & control-plane keys.
 if (!app.Environment.IsDevelopment())
 {
-    if (string.IsNullOrWhiteSpace(app.Configuration["Security:EdgeSigningKey"]) ||
-        string.IsNullOrWhiteSpace(app.Configuration["Security:ControlPlaneAdminKey"]))
-    {
-        throw new InvalidOperationException(
-            "Production EdgeProxy requires Security:EdgeSigningKey and Security:ControlPlaneAdminKey.");
-    }
+    ProductionSecretValidator.ValidateRequired(
+        "OmniHub.EdgeProxy",
+        ("Security:EdgeSigningKey", app.Configuration["Security:EdgeSigningKey"]),
+        ("Security:ControlPlaneAdminKey", app.Configuration["Security:ControlPlaneAdminKey"]));
 }
 
+app.UseForwardedHeaders();
 app.UseRateLimiter();
 
 app.Use(async (context, next) =>

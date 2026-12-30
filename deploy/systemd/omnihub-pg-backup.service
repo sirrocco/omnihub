@@ -1,0 +1,12 @@
+[Unit]
+Description=OmniHub PostgreSQL pgBackRest Scheduled Backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/omnihub
+# Full backup on Sunday (day 7), differential backup Monday-Saturday.
+ExecStart=/bin/bash -c 'if [ "$(date -u +%%u)" = "7" ]; then ./scripts/ops/pg-backup.sh full; else ./scripts/ops/pg-backup.sh diff; fi'
+StandardOutput=journal
+StandardError=journal

@@ -48,6 +48,14 @@ builder.Services.AddHostedService<ShipmentDispatchWorker>();
 
 var app = builder.Build();
 
+// Secure by Design (Fail-Fast Startup): never run Production ConnectorWorker without a strong worker API key.
+if (!app.Environment.IsDevelopment())
+{
+    ProductionSecretValidator.ValidateRequired(
+        "OmniHub.ConnectorWorker",
+        ("CoreApi:WorkerApiKey", app.Configuration["CoreApi:WorkerApiKey"]));
+}
+
 const int maxWebhookBodyBytes = 2 * 1024 * 1024;
 var defaultWarehouseId = Guid.Parse("00000000-0000-0000-0000-000000000001");
 

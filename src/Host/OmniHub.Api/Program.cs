@@ -89,6 +89,25 @@ builder.Services
 
 var app = builder.Build();
 
+var migrateOnly = args.Any(a => string.Equals(a, "--migrate-only", StringComparison.OrdinalIgnoreCase));
+if (migrateOnly)
+{
+    var migrator = app.Services.GetRequiredService<IDatabaseMigrator>();
+    await migrator.MigrateControlPlaneAsync();
+    await migrator.MigrateAllCellsAsync();
+    return;
+}
+
+// Secure by Design (Fail-Fast Startup): never run Production API without strong internal signing & service keys.
+if (!app.Environment.IsDevelopment())
+{
+    ProductionSecretValidator.ValidateRequired(
+        "OmniHub.Api",
+        ("Security:EdgeSigningKey", app.Configuration["Security:EdgeSigningKey"]),
+        ("Security:ControlPlaneAdminKey", app.Configuration["Security:ControlPlaneAdminKey"]),
+        ("Security:WorkerApiKey", app.Configuration["Security:WorkerApiKey"]));
+}
+
 // Baseline HTTP security headers (OWASP ASVS) & ADR-007 correlation propagation.
 // Runs before UseExceptionHandler and is also re-applied on exception responses (Response.Clear wipes headers).
 app.Use(async (context, next) =>
